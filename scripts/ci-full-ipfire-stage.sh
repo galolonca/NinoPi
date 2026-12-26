@@ -238,6 +238,12 @@ replace_once(
     "CCACHE_COMPILERCHECK := $(CCACHE_COMPILERCHECK) $(shell",
     "CCACHE_COMPILERCHECK :=",
 )
+replace_once(
+    cfg,
+    'wget -T 60 -t 1 -nv -U "IPFireSourceGrabber/2.x" $($(notdir $@)) -O $(DIR_TMP)/$(notdir $@)',
+    'wget -T 60 -t 5 --waitretry=5 --retry-connrefused -nv -U "IPFireSourceGrabber/2.x" $($(notdir $@)) -O $(DIR_TMP)/$(notdir $@)',
+    "LOAD wget retries",
+)
 
 # 2. .config: minimal ccache size + ramdisk when RAM allows
 dotcfg = ['CCACHE_CACHE_SIZE="64M"']
@@ -321,8 +327,20 @@ lfsmake2_new = f"""\tlocal ci_key="${{pkg}}|$*"
 \tlfsmakecommoncheck "${{pkg}}" "$@"
 \t[ $? == 1 ] && return 0
 
-\t# Download source outside of the toolchain
-\tif ! make_pkg --network "${{args[@]}}" "${{pkg}}" download "$@"; then
+\t# Download source outside of the toolchain (with retries for transient SSL/network errors)
+\tlocal dl_ok=0
+\tlocal dl_try
+\tfor dl_try in 1 2 3 4 5 6; do
+\t\tif make_pkg --network "${{args[@]}}" "${{pkg}}" download "$@"; then
+\t\t\tdl_ok=1
+\t\t\tbreak
+\t\tfi
+\t\tif [ "${{dl_try}}" -lt 6 ]; then
+\t\t\techo "=== WARN: Download attempt ${{dl_try}}/6 failed for ${{pkg}}, retrying in $((dl_try * 5))s ===" >&2
+\t\t\tsleep "$((dl_try * 5))"
+\t\tfi
+\tdone
+\tif [ "${{dl_ok}}" -ne 1 ]; then
 \t\texiterror "Downloading ${{pkg}}"
 \tfi
 
@@ -453,7 +471,18 @@ fi
 # ---------------------------------------------------------------------------
 if [ ! -e "${IPFIRE_DIR}/build_aarch64/tools_aarch64/.toolchain-successful" ]; then
     log "Downloading official prebuilt aarch64 toolchain ..."
-    (cd "${IPFIRE_DIR}" && ./make.sh gettoolchain)
+    tc_ok=0
+    for tc_try in 1 2 3 4; do
+        if (cd "${IPFIRE_DIR}" && ./make.sh gettoolchain); then
+            tc_ok=1
+            break
+        fi
+        if [ "${tc_try}" -lt 4 ]; then
+            warn "gettoolchain attempt ${tc_try}/4 failed, retrying in $((tc_try * 5))s ..."
+            sleep "$((tc_try * 5))"
+        fi
+    done
+    [ "${tc_ok}" -eq 1 ] || die "Failed to download official prebuilt aarch64 toolchain after 4 attempts"
 fi
 
 # ---------------------------------------------------------------------------
