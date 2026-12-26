@@ -1,0 +1,9 @@
+out/
+work/
+dl/
+*.img
+*.img.xz
+*.log
+*.tmp
+*.sha256
+*.b2
