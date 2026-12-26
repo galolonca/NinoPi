@@ -1,0 +1,306 @@
+name: Build FULL IPFire 2.29 aarch64 (Native ARM64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "core-only (~555 core packages + flash images) or full (all 746 packages + 190 addons + ISO)"
+        required: true
+        type: choice
+        options:
+          - "core-only"
+          - "full"
+        default: "core-only"
+      apply_r28s_boot_fixes:
+        description: "Apply R28S serial console fix (setenv console + uEnv.txt 1500000n8 + MAKETUNING); false = friend's overlay verbatim"
+        required: false
+        type: boolean
+        default: false
+      stage_budget_minutes:
+        description: "Max build minutes per stage before saving checkpoint (recommended: 270)"
+        required: false
+        type: string
+        default: "270"
+      publish_release:
+        description: "Publish finished IPFire images directly as a GitHub Release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  stage-1:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.build.outputs.done }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space & install host deps
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache \
+            /usr/local/share/boost || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential file gawk git iproute2 kmod make mtools \
+            ncurses-bin perl python3 rsync tar util-linux wget xz-utils zstd
+          df -h
+          free -h
+
+      - name: Run IPFire native ARM64 build (Stage 1)
+        id: build
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          APPLY_FIXES: ${{ inputs.apply_r28s_boot_fixes }}
+          BUDGET_MIN: ${{ inputs.stage_budget_minutes }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/ci-full-ipfire-stage.sh
+          sudo bash ./scripts/ci-full-ipfire-stage.sh \
+            --stage 1 \
+            --mode "${BUILD_MODE}" \
+            --budget-minutes "${BUDGET_MIN}" \
+            --apply-r28s-boot-fixes "${APPLY_FIXES}" \
+            --checkpoint-out /tmp/ckpt-out/checkpoint.tar.zst \
+            --out-dir /tmp/stage-1-out \
+            --status-file /tmp/stage-1-status.env 2>&1 | tee /tmp/stage-1-console.log
+          cat /tmp/stage-1-status.env >> "${GITHUB_OUTPUT}"
+
+      - name: Upload stage logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r28s-full-logs-stage-1-${{ github.run_number }}
+          path: |
+            /tmp/stage-1-out/logs/
+            /tmp/stage-1-console.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload checkpoint for next stage
+        if: success() && steps.build.outputs.done == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r28s-full-ckpt-1-${{ github.run_number }}
+          path: /tmp/ckpt-out/checkpoint.tar.zst
+          compression-level: 0
+          retention-days: 2
+
+      - name: Upload finished IPFire images
+        if: success() && steps.build.outputs.done == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipfire-2.29-core207-full-arm64-${{ inputs.mode }}-${{ github.run_number }}
+          path: /tmp/stage-1-out/release/
+          compression-level: 0
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: success() && steps.build.outputs.done == 'true' && inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_MODE: ${{ inputs.mode }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          TAG="ipfire-full-${BUILD_MODE}-run-${RUN_NUMBER}"
+          gh release create "${TAG}" /tmp/stage-1-out/release/* \
+            --title "IPFire 2.29 Core 207 FULL ARM64 (${BUILD_MODE}, run #${RUN_NUMBER})" \
+            --notes "Native ARM64 build from git.ipfire.org @ 01770bfe3172 + papasha1212/nanopi-r28s overlay. UART: 1500000 8N1 (ttyS0)."
+
+  stage-2:
+    needs: stage-1
+    if: needs.stage-1.result == 'success' && needs.stage-1.outputs.done == 'false'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.build.outputs.done }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space & install host deps
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache \
+            /usr/local/share/boost || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential file gawk git iproute2 kmod make mtools \
+            ncurses-bin perl python3 rsync tar util-linux wget xz-utils zstd
+          df -h
+          free -h
+
+      - name: Download previous stage checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: r28s-full-ckpt-1-${{ github.run_number }}
+          path: /tmp/ckpt-in
+
+      - name: Run IPFire native ARM64 build (Stage 2)
+        id: build
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          APPLY_FIXES: ${{ inputs.apply_r28s_boot_fixes }}
+          BUDGET_MIN: ${{ inputs.stage_budget_minutes }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/ci-full-ipfire-stage.sh
+          sudo bash ./scripts/ci-full-ipfire-stage.sh \
+            --stage 2 \
+            --mode "${BUILD_MODE}" \
+            --budget-minutes "${BUDGET_MIN}" \
+            --apply-r28s-boot-fixes "${APPLY_FIXES}" \
+            --checkpoint-in /tmp/ckpt-in/checkpoint.tar.zst \
+            --checkpoint-out /tmp/ckpt-out/checkpoint.tar.zst \
+            --out-dir /tmp/stage-2-out \
+            --status-file /tmp/stage-2-status.env 2>&1 | tee /tmp/stage-2-console.log
+          cat /tmp/stage-2-status.env >> "${GITHUB_OUTPUT}"
+
+      - name: Upload stage logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r28s-full-logs-stage-2-${{ github.run_number }}
+          path: |
+            /tmp/stage-2-out/logs/
+            /tmp/stage-2-console.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload checkpoint for next stage
+        if: success() && steps.build.outputs.done == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: r28s-full-ckpt-2-${{ github.run_number }}
+          path: /tmp/ckpt-out/checkpoint.tar.zst
+          compression-level: 0
+          retention-days: 2
+
+      - name: Upload finished IPFire images
+        if: success() && steps.build.outputs.done == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipfire-2.29-core207-full-arm64-${{ inputs.mode }}-${{ github.run_number }}
+          path: /tmp/stage-2-out/release/
+          compression-level: 0
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: success() && steps.build.outputs.done == 'true' && inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_MODE: ${{ inputs.mode }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          TAG="ipfire-full-${BUILD_MODE}-run-${RUN_NUMBER}"
+          gh release create "${TAG}" /tmp/stage-2-out/release/* \
+            --title "IPFire 2.29 Core 207 FULL ARM64 (${BUILD_MODE}, run #${RUN_NUMBER})" \
+            --notes "Native ARM64 build from git.ipfire.org @ 01770bfe3172 + papasha1212/nanopi-r28s overlay. UART: 1500000 8N1 (ttyS0)."
+
+  stage-3:
+    needs: [stage-1, stage-2]
+    if: needs.stage-1.result == 'success' && needs.stage-2.result == 'success' && needs.stage-2.outputs.done == 'false'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 355
+    outputs:
+      done: ${{ steps.build.outputs.done }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space & install host deps
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache \
+            /usr/local/share/boost || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential file gawk git iproute2 kmod make mtools \
+            ncurses-bin perl python3 rsync tar util-linux wget xz-utils zstd
+          df -h
+          free -h
+
+      - name: Download previous stage checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: r28s-full-ckpt-2-${{ github.run_number }}
+          path: /tmp/ckpt-in
+
+      - name: Run IPFire native ARM64 build (Stage 3)
+        id: build
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          APPLY_FIXES: ${{ inputs.apply_r28s_boot_fixes }}
+          BUDGET_MIN: ${{ inputs.stage_budget_minutes }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/ci-full-ipfire-stage.sh
+          sudo bash ./scripts/ci-full-ipfire-stage.sh \
+            --stage 3 \
+            --mode "${BUILD_MODE}" \
+            --budget-minutes "${BUDGET_MIN}" \
+            --apply-r28s-boot-fixes "${APPLY_FIXES}" \
+            --checkpoint-in /tmp/ckpt-in/checkpoint.tar.zst \
+            --checkpoint-out /tmp/ckpt-out/checkpoint.tar.zst \
+            --out-dir /tmp/stage-3-out \
+            --status-file /tmp/stage-3-status.env 2>&1 | tee /tmp/stage-3-console.log
+          cat /tmp/stage-3-status.env >> "${GITHUB_OUTPUT}"
+          if ! grep -qx 'done=true' /tmp/stage-3-status.env; then
+            echo "ERROR: Build did not finish within 3 stages. Re-run with a larger stage_budget_minutes (e.g. 300) or add stage-4." >&2
+            exit 1
+          fi
+
+      - name: Upload stage logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r28s-full-logs-stage-3-${{ github.run_number }}
+          path: |
+            /tmp/stage-3-out/logs/
+            /tmp/stage-3-console.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload finished IPFire images
+        if: success() && steps.build.outputs.done == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipfire-2.29-core207-full-arm64-${{ inputs.mode }}-${{ github.run_number }}
+          path: /tmp/stage-3-out/release/
+          compression-level: 0
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: success() && steps.build.outputs.done == 'true' && inputs.publish_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_MODE: ${{ inputs.mode }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          TAG="ipfire-full-${BUILD_MODE}-run-${RUN_NUMBER}"
+          gh release create "${TAG}" /tmp/stage-3-out/release/* \
+            --title "IPFire 2.29 Core 207 FULL ARM64 (${BUILD_MODE}, run #${RUN_NUMBER})" \
+            --notes "Native ARM64 build from git.ipfire.org @ 01770bfe3172 + papasha1212/nanopi-r28s overlay. UART: 1500000 8N1 (ttyS0)."

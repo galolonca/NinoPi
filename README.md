@@ -29,9 +29,25 @@
    * `publish_release` — включите, если хотите получить прямую ссылку на скачивание в разделе **Releases**.
 4. Через ~15–30 минут скачайте артефакт `ipfire-2.29-core207-nanopi-r28s-<N>` (внутри: `.img.xz`, `.sha256`, `.b2`, `u-boot-rockchip.bin`, `rk3528-nanopi-r28s.dtb` и полный лог `r28s-build.log`). При любой ошибке отдельный артефакт `r28s-build-log-<N>` всё равно загрузится.
 
+## Полная сборка IPFire 2.29 с нуля (нативный ARM64, без QEMU)
+
+Второй workflow **`.github/workflows/build-full-ipfire-arm64.yml`** (`Build FULL IPFire 2.29 aarch64 (Native ARM64)`) запускается на бесплатном нативном ARM64-раннере **`ubuntu-24.04-arm`** (4 vCPU, 16 ГБ RAM, без эмуляции QEMU):
+* клонирует официальный `git.ipfire.org/pub/git/ipfire-2.x.git` точно на коммите `01770bfe3172`;
+* накладывает свежий overlay из репозитория друга (`papasha1212/Adding-support-for-the-NanoPI-R28S-microcomputer-to-the-IPFire-system`, ветка `nanopi-r28s`);
+* скачивает официальный предсобранный `aarch64`-тулчейн и запускает штатный `./make.sh build`;
+* поддерживает автоматические **чекпоинты до 3 этапов подряд** (`stage-1` → `stage-2` → `stage-3`, по умолчанию `stage_budget_minutes=270`), чтобы обходить 6-часовой лимит одного job.
+
+Параметры при запуске (**Actions → Build FULL IPFire 2.29 aarch64 (Native ARM64) → Run workflow**):
+* `mode`: **`core-only`** (~555 системных пакетов + ядро + U-Boot + flash-образы R2S/R28S без 58 тяжёлых опциональных аддонов, `cdrom` и `core-updates`) или **`full`** (все 746 пакетов + все 190 аддонов + ISO + образы);
+* `apply_r28s_boot_fixes`: `false` оставляет overlay друга 100% «как есть»; `true` добавляет `setenv console ttyS0,1500000n8`, `console=ttyS0,1500000n8` в `uEnv.txt` образа R28S и `$(MAKETUNING)` для R28S U-Boot;
+* `stage_budget_minutes`: лимит минут на один этап до сохранения чекпоинта (по умолчанию `270`);
+* `publish_release`: выложить готовые образы (`R2S` + `R28S`, `.b2`, `.sha256`, `u-boot-rockchip.bin`, `verify-r28s.log`) сразу в **Releases**.
+
 ## Что уже включено в папку
 
-- `.github/workflows/build-r28s.yml` — облачная сборка в GitHub Actions (`ubuntu-24.04`).
+- `.github/workflows/build-r28s.yml` — быстрая облачная delta-сборка (`ubuntu-24.04`).
+- `.github/workflows/build-full-ipfire-arm64.yml` — полная нативная ARM64-сборка IPFire с чекпоинтами (`ubuntu-24.04-arm`).
+- `scripts/ci-full-ipfire-stage.sh` — раннер этапа полной сборки с чекпоинтами и проверкой образа.
 - `ipfire-assets/` — базовые патчи ядра IPFire (`v4l-dvb`, `layer7`, `0001..0008`), `x509.genkey`, `ipfire_logo.ppm`, `boot.cmd`.
 - `build-all.sh` — главный скрипт запуска всего пайплайна (включая `--clean-src` для экономии места на CI-раннерах).
 - `scripts/common.sh` — версии, URL, проверенные SHA-256/BLAKE2b и общие функции (автопоиск уже скачанных архивов, безопасная обработка CRLF, восстановление `binfmt_misc`).
