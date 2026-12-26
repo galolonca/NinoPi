@@ -199,10 +199,10 @@ m7_err=""
 [ -s "${MOD_DIR}/modules.dep" ] || m7_err="${m7_err} missing-modules.dep"
 find "${MOD_DIR}" -name 'sdhci-of-dwcmshc.ko*' 2>/dev/null | grep -q . || m7_err="${m7_err} missing-sdhci-of-dwcmshc"
 find "${MOD_DIR}" -name 'r8169.ko*' 2>/dev/null | grep -q . || m7_err="${m7_err} missing-r8169"
-find "${MOD_DIR}" -name 'dwmac-rockchip.ko*' 2>/dev/null | grep -q . || m7_err="${m7_err} missing-dwmac-rockchip"
+find "${MOD_DIR}" -name 'dwmac-rk.ko*' 2>/dev/null | grep -q . || m7_err="${m7_err} missing-dwmac-rk"
 [ -s "${MNT}/usr/share/u-boot/nanopi_r28s/u-boot-rockchip.bin" ] || m7_err="${m7_err} missing-rootfs-uboot"
 if [ -z "${m7_err}" ]; then
-    pass "7/8 modules.dep, sdhci-of-dwcmshc, r8169, dwmac-rockchip, and rootfs U-Boot binary present"
+    pass "7/8 modules.dep, sdhci-of-dwcmshc, r8169, dwmac-rk, and rootfs U-Boot binary present"
 else
     fail "7/8 Rootfs module/bootloader issues:${m7_err}"
 fi

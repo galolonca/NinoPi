@@ -104,5 +104,5 @@ sudo bash /mnt/d/NanoPi/r28s-delta-build/build-all.sh \
 4. Наличие `/boot/dtb-6.18.67-ipfire/rockchip/rk3528-nanopi-r28s.dtb` с магией `d00dfeed`.
 5. Наличие `/boot/boot.scr` и `/boot/uInit-6.18.67-ipfire` с магией uImage `27051956`.
 6. `/boot/uEnv.txt` строго в LF (без `\r`), содержит `KVER=6.18.67-ipfire`, `console=ttyS0,1500000n8`, `SERIAL-CONSOLE=ON` и сохранённый `root_dev=UUID=...`.
-7. Наличие `modules.dep`, `sdhci-of-dwcmshc.ko*`, `r8169.ko*`, `dwmac-rockchip.ko*` и `/usr/share/u-boot/nanopi_r28s/u-boot-rockchip.bin`.
+7. Наличие `modules.dep`, `sdhci-of-dwcmshc.ko*`, `r8169.ko*`, `dwmac-rk.ko*` и `/usr/share/u-boot/nanopi_r28s/u-boot-rockchip.bin`.
 8. Наличие драйвера `sdhci-of-dwcmshc` внутри `initramfs-6.18.67-ipfire.img`.
