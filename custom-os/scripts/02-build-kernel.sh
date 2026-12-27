@@ -164,7 +164,12 @@ if [ "${BUILD_AIC8800}" = "1" ]; then
         || die "Failed to clone radxa-pkg/aic8800 (${AIC8800_REF})"
 
     # Apply Debian quilt compatibility patches (Linux 6.1-6.19+, firmware path, fallthrough, etc.)
+    # Upstream aic8800 mixes CRLF/LF across .c/.h files while debian/patches are mostly LF
+    # (and fix-aic_btusb-use-bluez-by-default.patch uses CRLF), which breaks GNU patch 2.7.6
+    # on Ubuntu with "(different line endings)". Normalize both sides to LF before patching.
     [ -f "${AIC_DIR}/debian/patches/series" ] || die "Missing debian/patches/series in aic8800 repo"
+    find "${AIC_DIR}/src" -type f \( -name '*.c' -o -name '*.h' -o -name 'Makefile' \) -exec sed -i 's/\r$//' {} +
+    find "${AIC_DIR}/debian/patches" -type f -name '*.patch' -exec sed -i 's/\r$//' {} +
     while IFS= read -r p; do
         p="${p%%#*}"
         p="$(printf '%s' "${p}" | xargs)"
