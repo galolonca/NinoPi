@@ -87,6 +87,8 @@ if [ -s "${K_CFG}" ] \
     && grep -q '^CONFIG_ANDROID_BINDERFS=y$' "${K_CFG}" \
     && grep -q '^CONFIG_ZRAM=y$' "${K_CFG}" \
     && grep -q '^CONFIG_NF_TABLES=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_SYN_COOKIES=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_NF_LOG_SYSLOG=y$' "${K_CFG}" \
     && grep -q '^CONFIG_USB_DWC3_HOST=y$' "${K_CFG}" \
     && ! grep -qE '^CONFIG_(DRM|SOUND|MEDIA_SUPPORT)=[ym]$' "${K_CFG}"; then
     ok "6/10 Kernel config verified (initrd/reset-gpio/binderfs/zram/nftables ON; DRM/SOUND/MEDIA OFF)"
@@ -103,7 +105,7 @@ fi
 
 # 8. Key Alpine router/container binaries present
 MISSING_BINS=""
-for b in nft dnsmasq docker adb sing-box wg jq hostapd lsusb; do
+for b in nft dnsmasq docker adb sing-box wg jq hostapd iw lsusb; do
     found=0
     for d in bin sbin usr/bin usr/sbin usr/local/bin usr/local/sbin; do
         if [ -x "${MNT}/${d}/${b}" ] || [ -L "${MNT}/${d}/${b}" ]; then

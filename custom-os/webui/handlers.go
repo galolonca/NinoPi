@@ -95,6 +95,11 @@ func writeRawJSON(w http.ResponseWriter, status int, data []byte) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	ip := clientIPFromReq(r)
+	if locked, mins := s.checkLoginLocked(ip); locked {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": fmt.Sprintf("Слишком много попыток входа. Повторите через %d мин.", mins)})
+		return
+	}
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -110,10 +115,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	userOK := subtle.ConstantTimeCompare([]byte(req.Username), []byte(a.Username)) == 1
 	passOK := subtle.ConstantTimeCompare([]byte(gotHash), []byte(a.HashHex)) == 1
 	if !userOK || !passOK {
+		s.recordLoginFailure(ip)
 		time.Sleep(300 * time.Millisecond)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid credentials"})
 		return
 	}
+	s.recordLoginSuccess(ip)
 	exp := time.Now().Add(sessionTTL).Unix()
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -194,6 +201,8 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	src := r.URL.Query().Get("source")
 	allowed := map[string]string{
 		"webui":    "/var/log/r28s/webui.err",
+		"security": "/var/log/r28s/security.log",
+		"hostapd":  "/var/log/r28s/hostapd.log",
 		"netapply": "/var/log/r28s/netapply.log",
 		"fwapply":  "/var/log/r28s/fwapply.log",
 		"dnsmasq":  "/var/log/r28s/dnsmasq.log",
@@ -325,6 +334,108 @@ func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := cfg["wan_ip"].(string); ok && !isValidCIDRorIPv4(v) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный wan_ip"})
+		return
+	}
+	// Validate fine-grained Wi-Fi settings
+	if v, ok := cfg["wifi_band"].(string); ok && v != "" && v != "2.4g" && v != "5g" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный диапазон Wi-Fi (2.4g / 5g)"})
+		return
+	}
+	if v, ok := cfg["wifi_standard"].(string); ok && v != "" {
+		switch v {
+		case "n", "ac", "ax", "legacy":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный стандарт Wi-Fi"})
+			return
+		}
+	}
+	if v, ok := cfg["wifi_width"].(float64); ok && v != 0 {
+		switch int(v) {
+		case 20, 40, 80, 160:
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректная ширина канала Wi-Fi"})
+			return
+		}
+	}
+	if v, ok := cfg["wifi_country"].(string); ok && v != "" {
+		up := strings.ToUpper(strings.TrimSpace(v))
+		if len(up) != 2 || !reHostname.MatchString(up) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Код страны Wi-Fi должен состоять из 2 символов"})
+			return
+		}
+		cfg["wifi_country"] = up
+	}
+	if v, ok := cfg["wifi_security"].(string); ok && v != "" {
+		switch v {
+		case "open", "wpa2", "wpa2_wpa3", "wpa3":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный тип шифрования Wi-Fi"})
+			return
+		}
+	}
+	if v, ok := cfg["wifi_pmf"].(string); ok && v != "" {
+		switch v {
+		case "disabled", "optional", "required":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректное значение PMF"})
+			return
+		}
+	}
+	if v, ok := cfg["wifi_mac_mode"].(string); ok && v != "" {
+		switch v {
+		case "disabled", "allow", "deny":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный режим MAC-фильтра"})
+			return
+		}
+	}
+	if rawList, ok := cfg["wifi_mac_list"].([]any); ok {
+		clean := make([]string, 0, len(rawList))
+		for _, item := range rawList {
+			ms, _ := item.(string)
+			ms = strings.TrimSpace(ms)
+			if ms == "" {
+				continue
+			}
+			if !reMAC.MatchString(ms) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный MAC в фильтре: " + ms})
+				return
+			}
+			clean = append(clean, strings.ToUpper(ms))
+		}
+		cfg["wifi_mac_list"] = clean
+	}
+	if v, ok := cfg["wifi_ssid"].(string); ok {
+		if strings.ContainsAny(v, "\r\n") || len(v) > 32 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "SSID должен быть не длиннее 32 байт и без переносов строк"})
+			return
+		}
+	}
+	if en, _ := cfg["wifi_enabled"].(bool); en {
+		sec, _ := cfg["wifi_security"].(string)
+		if sec == "" {
+			sec = "wpa2"
+		}
+		pw, _ := cfg["wifi_pass"].(string)
+		if sec != "open" && len(pw) < 8 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Пароль Wi-Fi должен быть не короче 8 символов"})
+			return
+		}
+	}
+	checkRange := func(key string, min, max int, label string) bool {
+		if v, ok := cfg[key].(float64); ok {
+			if int(v) < min || int(v) > max {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("%s: допустимо %d–%d", label, min, max)})
+				return false
+			}
+		}
+		return true
+	}
+	if !checkRange("wifi_channel", 0, 165, "Канал Wi-Fi") ||
+		!checkRange("wifi_txpower", 0, 30, "Мощность Wi-Fi") ||
+		!checkRange("wifi_max_sta", 1, 128, "Макс. клиентов Wi-Fi") ||
+		!checkRange("wifi_beacon_int", 50, 1000, "Beacon interval") ||
+		!checkRange("wifi_dtim", 1, 10, "DTIM") {
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(s.cfgPath), 0700); err != nil {

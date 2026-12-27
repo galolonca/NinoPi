@@ -12,6 +12,8 @@ let subPage = 1;
 let rpEditId = "default";
 let advRules = [];
 let advSel = -1;
+let wifiMacList = [];
+let lastSec = null;
 
 const BUILTIN_ZAPRET_STRATS = [
   { id: "general", name: "general", desc: "Базовая универсальная стратегия DPI-обхода", args: "--filter-tcp=443 --dpi-desync=fake,split2" },
@@ -87,7 +89,8 @@ function switchTab(tab) {
   if (tab === "dash") loadDash();
   if (tab === "android") loadAndroid();
   if (tab === "vpn") { loadVPNClient(); loadNativeVPN(); }
-  if (tab === "net") { loadConfig(); loadAdblock(); loadDash(); }
+  if (tab === "net") { loadConfig(); loadAdblock(); loadDash(); loadWiFiStatus(); }
+  if (tab === "sec") { loadSecurity(); }
   if (tab === "diag") { loadLogs(); loadConntrack(); }
 }
 
@@ -370,6 +373,7 @@ function renderBoardInspector() {
         btn.onclick = () => {
           if (!currentCfg) currentCfg = {};
           currentCfg.wifi_if = btn.dataset.usbWifi;
+          if ($("cfg-wifi-if")) $("cfg-wifi-if").value = btn.dataset.usbWifi;
           selectBoardPort("wifi");
           toast(`Wi-Fi интерфейс: ${btn.dataset.usbWifi} — нажмите «Сохранить и применить»`);
         };
@@ -934,6 +938,230 @@ function renderPortForwards() {
   });
 }
 
+function populateWiFiChannels(band, currentCh) {
+  const sel = $("cfg-wifi-ch");
+  if (!sel) return;
+  const opts = [{ v: 0, l: "Auto (ACS)" }];
+  if (band === "5g") {
+    const chs5 = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
+    chs5.forEach((c) => {
+      const dfs = (c >= 52 && c <= 144) ? " (DFS)" : "";
+      opts.push({ v: c, l: `${c} — ${5000 + c * 5} МГц${dfs}` });
+    });
+  } else {
+    for (let c = 1; c <= 13; c++) {
+      opts.push({ v: c, l: `${c} — ${2407 + c * 5} МГц` });
+    }
+  }
+  sel.innerHTML = opts.map((o) => `<option value="${o.v}">${esc(o.l)}</option>`).join("");
+  const target = String(currentCh == null ? (band === "5g" ? 36 : 6) : currentCh);
+  sel.value = opts.some((o) => String(o.v) === target) ? target : "0";
+}
+
+function syncWiFiBandUI() {
+  const band = $("cfg-wifi-band").value;
+  const wSel = $("cfg-wifi-width");
+  const stdSel = $("cfg-wifi-std");
+  if (wSel) {
+    Array.from(wSel.options).forEach((o) => {
+      const val = Number(o.value);
+      o.disabled = band === "2.4g" && val > 40;
+    });
+    if (band === "2.4g" && Number(wSel.value) > 40) wSel.value = "20";
+  }
+  if (stdSel) {
+    Array.from(stdSel.options).forEach((o) => {
+      o.disabled = band === "2.4g" && o.value === "ac";
+    });
+    if (band === "2.4g" && stdSel.value === "ac") stdSel.value = "n";
+  }
+}
+
+function renderWiFiMacList() {
+  const box = $("wifi-mac-list");
+  if (!box) return;
+  if (!wifiMacList.length) {
+    box.innerHTML = `<div class="muted small">Список пуст</div>`;
+    return;
+  }
+  box.innerHTML = wifiMacList.map((m, idx) =>
+    `<div class="tile-item"><span><code>${esc(m)}</code></span><button type="button" class="btn sm danger" data-del-mac="${idx}">×</button></div>`
+  ).join("");
+  box.querySelectorAll("[data-del-mac]").forEach((b) => {
+    b.onclick = () => {
+      wifiMacList.splice(Number(b.dataset.delMac), 1);
+      renderWiFiMacList();
+    };
+  });
+}
+
+async function loadWiFiStatus() {
+  try {
+    const st = await api("/api/wifi/status");
+    const badge = $("wifi-live-status");
+    const ifSel = $("cfg-wifi-if-sel");
+    const ifaces = Array.isArray(st.interfaces) ? st.interfaces : [];
+    if (badge) {
+      if (!ifaces.length) {
+        badge.textContent = "Wi-Fi адаптер не найден";
+        badge.className = "badge";
+      } else {
+        badge.textContent = st.hostapd_running ? `AP активна (${ifaces.length} адапт. • ${st.reg_country || "—"})` : `Адаптер готов (${ifaces.length} • AP выкл.)`;
+        badge.className = "badge " + (st.hostapd_running ? "ok" : "");
+      }
+    }
+    if (ifSel) {
+      const cur = $("cfg-wifi-if").value || "wlan0";
+      ifSel.innerHTML = ifaces.length
+        ? ifaces.map((i) => `<option value="${esc(i.name)}">${esc(i.name)} (${esc(i.driver || "phy")}${i.supports_5g ? ", 2.4/5G" : ", 2.4G"})</option>`).join("")
+        : `<option value="wlan0">wlan0 (нет драйвера)</option>`;
+      if (ifaces.some((i) => i.name === cur)) ifSel.value = cur;
+    }
+    const clients = Array.isArray(st.clients) ? st.clients : [];
+    const cTbl = $("tbl-wifi-clients");
+    if (cTbl) {
+      cTbl.innerHTML = clients.length
+        ? clients.map((c) => `<tr><td><strong>${esc(c.host || c.ip || "—")}</strong><div class="muted small"><code>${esc(c.mac)}</code></div></td><td>${esc(c.signal || "—")}</td><td>${esc(c.tx_rate || "—")}</td><td><button type="button" class="btn sm danger" data-blk-mac="${esc(c.mac)}">Блок MAC</button></td></tr>`).join("")
+        : `<tr><td colspan="4" class="muted">Нет подключённых Wi-Fi клиентов</td></tr>`;
+      cTbl.querySelectorAll("[data-blk-mac]").forEach((b) => {
+        b.onclick = () => {
+          const mac = b.dataset.blkMac.toUpperCase();
+          if (!wifiMacList.includes(mac)) wifiMacList.push(mac);
+          if ($("cfg-wifi-mac-mode").value === "disabled") $("cfg-wifi-mac-mode").value = "deny";
+          renderWiFiMacList();
+          toast(`MAC ${mac} добавлен в чёрный список — нажмите «Сохранить и применить»`);
+        };
+      });
+    }
+    const hLog = $("wifi-hostapd-log");
+    if (hLog) hLog.textContent = st.hostapd_log || "(лог hostapd пока пуст)";
+  } catch (e) {
+    if ($("wifi-live-status")) $("wifi-live-status").textContent = e.message;
+  }
+}
+
+async function runWiFiScan() {
+  const iface = ($("cfg-wifi-if").value || "wlan0").trim();
+  const sTbl = $("tbl-wifi-scan");
+  if (sTbl) sTbl.innerHTML = `<tr><td colspan="4" class="muted">Сканирование ${esc(iface)}...</td></tr>`;
+  try {
+    const r = await api("/api/wifi/scan", { method: "POST", body: { iface } });
+    const rec = $("wifi-rec-ch");
+    if (rec) {
+      rec.innerHTML = `<span class="chip click ok" data-pick-ch="2.4g:${esc(r.recommended_24g || 6)}">Свободный 2.4G: кан. ${esc(r.recommended_24g || 6)}</span>` +
+        `<span class="chip click ok" data-pick-ch="5g:${esc(r.recommended_5g || 36)}">Свободный 5G: кан. ${esc(r.recommended_5g || 36)}</span>`;
+      rec.querySelectorAll("[data-pick-ch]").forEach((el) => {
+        el.onclick = () => {
+          const [b, ch] = el.dataset.pickCh.split(":");
+          $("cfg-wifi-band").value = b;
+          syncWiFiBandUI();
+          populateWiFiChannels(b, Number(ch));
+          toast(`Выбран канал ${ch} (${b}) — нажмите «Сохранить и применить»`);
+        };
+      });
+    }
+    const nets = Array.isArray(r.networks) ? r.networks : [];
+    if (sTbl) {
+      sTbl.innerHTML = nets.length
+        ? nets.map((n) => `<tr><td>${esc(n.ssid)}<div class="muted small">${esc(n.bssid)}</div></td><td>${esc(n.channel)} (${esc(n.band)})</td><td>${esc(n.signal_dbm)} dBm</td><td>${esc(n.security)}</td></tr>`).join("")
+        : `<tr><td colspan="4" class="muted">${esc(r.warning || "Сетей не обнаружено")}</td></tr>`;
+    }
+  } catch (e) {
+    if (sTbl) sTbl.innerHTML = `<tr><td colspan="4" class="muted">${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderSecurity(d) {
+  lastSec = d;
+  const sc = d.config || {};
+  const score = Number(d.audit_score || 0);
+  $("sec-score-val").textContent = `${score}%`;
+  const bar = $("bar-sec-score");
+  bar.style.width = Math.min(100, Math.max(0, score)) + "%";
+  bar.style.background = score >= 75 ? "#2ec27e" : (score >= 45 ? "#f5a623" : "#e05d6f");
+
+  const cnt = d.counters || {};
+  const cntLabels = [
+    ["sec_blacklist", "Чёрный список"],
+    ["sec_autoban", "Автобан"],
+    ["sec_portscan", "Скан портов"],
+    ["sec_synflood", "SYN-flood"],
+    ["sec_invalid", "Invalid"],
+    ["sec_ssh_brute", "SSH брутфорс"],
+  ];
+  $("sec-counters").innerHTML = cntLabels.map(([k, lbl]) =>
+    `<span class="chip">${esc(lbl)}: <strong>${esc(cnt[k] || 0)}</strong></span>`
+  ).join("");
+
+  const a = d.audit || {};
+  const items = [
+    { lbl: "Пароль веб-панели", ok: !a.default_webui_pass, txt: a.default_webui_pass ? "по умолчанию!" : "изменён" },
+    { lbl: "Пароль root SSH", ok: !a.root_empty_pass, txt: a.root_empty_pass ? "без пароля!" : "установлен", warn: !!a.root_empty_pass },
+    { lbl: "SSH на WAN", ok: !!a.wan_ssh_closed, txt: a.wan_ssh_closed ? "закрыт" : "открыт" },
+    { lbl: "WebUI на WAN", ok: !!a.wan_webui_closed, txt: a.wan_webui_closed ? "закрыт" : "RFC1918", warn: !a.wan_webui_closed },
+    { lbl: "IPS / Anti-DDoS", ok: !!a.ids_active, txt: a.ids_active ? "активен" : "частично" },
+    { lbl: "Анти-брутфорс", ok: !!a.bruteforce_active, txt: a.bruteforce_active ? "активен" : "выкл." },
+    { lbl: "Защита Wi-Fi", ok: !!a.wifi_strong_sec, txt: a.wifi_strong_sec ? "OK" : "открытый!" },
+    { lbl: "DNS AdBlock", ok: !!a.adblock_active, txt: a.adblock_active ? "вкл." : "выкл.", warn: !a.adblock_active },
+  ];
+  $("sec-audit-grid").innerHTML = items.map((it) =>
+    `<div class="sec-audit-item ${it.ok ? "ok" : (it.warn ? "warn" : "bad")}"><span>${esc(it.lbl)}</span><strong>${esc(it.txt)}</strong></div>`
+  ).join("");
+
+  $("sec-ids-en").checked = sc.ids_enabled !== false;
+  $("sec-syn-prot").checked = sc.syn_flood_protect !== false;
+  $("sec-portscan").checked = sc.portscan_protect !== false;
+  $("sec-invalid").checked = sc.invalid_drop !== false;
+  $("sec-icmp-stealth").checked = !!sc.icmp_stealth_wan;
+  $("sec-rpf").checked = sc.strict_rp_filter !== false;
+  $("sec-log").checked = sc.log_blocked !== false;
+  $("sec-syn-limit").value = sc.syn_rate_limit || 40;
+  $("sec-icmp-limit").value = sc.icmp_rate_limit || 10;
+
+  $("sec-brute").checked = sc.bruteforce_protect !== false;
+  $("sec-wan-ssh").checked = !!sc.wan_ssh_allow;
+  $("sec-wan-webui").checked = sc.wan_webui_rfc1918 !== false;
+  $("sec-webui-max").value = sc.webui_max_attempts || 5;
+  $("sec-ssh-limit").value = sc.ssh_rate_limit || 5;
+  $("sec-ban-min").value = sc.ban_duration_min || 30;
+  $("sec-whitelist").value = (sc.whitelist || []).join(", ");
+
+  const sshB = $("sec-ssh-badge");
+  sshB.textContent = (d.ssh_running ? "включён" : "выключен") + (d.ssh_empty_pass ? " • без пароля" : " • с паролем");
+  sshB.className = "badge " + (d.ssh_running ? "ok" : "");
+  $("btn-ssh-toggle").dataset.next = d.ssh_running ? "0" : "1";
+  $("btn-ssh-toggle").textContent = d.ssh_running ? "Выключить SSH" : "Включить SSH";
+
+  const auto = Array.isArray(d.autoban) ? d.autoban : [];
+  $("sec-autoban-list").innerHTML = auto.length
+    ? auto.map((ip) => `<div class="tile-item"><span><code>${esc(ip)}</code></span><button type="button" class="btn sm" data-unban="${esc(ip)}">Разбанить</button></div>`).join("")
+    : `<div class="muted small">Автоблокировок нет</div>`;
+
+  const bl = Array.isArray(d.blacklist) ? d.blacklist : [];
+  $("sec-blacklist").innerHTML = bl.length
+    ? bl.map((ip) => `<div class="tile-item"><span><code>${esc(ip)}</code></span><button type="button" class="btn sm danger" data-unban="${esc(ip)}">Удалить</button></div>`).join("")
+    : `<div class="muted small">Чёрный список пуст</div>`;
+
+  document.querySelectorAll("[data-unban]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        const res = await api("/api/security/ban", { method: "POST", body: { action: "unban", ip: b.dataset.unban } });
+        renderSecurity(res);
+        toast("Разблокирован: " + b.dataset.unban);
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+
+  $("sec-events-out").textContent = d.events || "(событий безопасности пока нет)";
+}
+
+async function loadSecurity() {
+  try {
+    const d = await api("/api/security/status");
+    renderSecurity(d);
+  } catch (e) { toast(e.message, true); }
+}
+
 async function loadConfig() {
   try {
     currentCfg = await api("/api/config");
@@ -949,10 +1177,32 @@ async function loadConfig() {
     $("cfg-lan-ip").value = currentCfg.lan_ip || "192.168.10.1";
     $("cfg-dhcp-start").value = currentCfg.dhcp_start || "192.168.10.100";
     $("cfg-dhcp-end").value = currentCfg.dhcp_end || "192.168.10.240";
+
     $("cfg-wifi-en").checked = !!currentCfg.wifi_enabled;
+    $("cfg-wifi-if").value = currentCfg.wifi_if || "wlan0";
     $("cfg-wifi-ssid").value = currentCfg.wifi_ssid || "R28S-Router";
-    $("cfg-wifi-ch").value = currentCfg.wifi_channel || 6;
+    $("cfg-wifi-hidden").checked = !!currentCfg.wifi_hidden;
+    $("cfg-wifi-sec").value = currentCfg.wifi_security || "wpa2";
+    $("cfg-wifi-pmf").value = currentCfg.wifi_pmf || "optional";
     $("cfg-wifi-pass").value = currentCfg.wifi_pass || "";
+    const band = currentCfg.wifi_band || ((Number(currentCfg.wifi_channel) > 14) ? "5g" : "2.4g");
+    $("cfg-wifi-band").value = band;
+    $("cfg-wifi-std").value = currentCfg.wifi_standard || "n";
+    $("cfg-wifi-width").value = String(currentCfg.wifi_width || 20);
+    syncWiFiBandUI();
+    populateWiFiChannels(band, currentCfg.wifi_channel != null ? currentCfg.wifi_channel : (band === "5g" ? 36 : 6));
+    $("cfg-wifi-country").value = (currentCfg.wifi_country || "RU").toUpperCase();
+    $("cfg-wifi-txpower").value = currentCfg.wifi_txpower != null ? currentCfg.wifi_txpower : 0;
+    $("cfg-wifi-maxsta").value = currentCfg.wifi_max_sta || 32;
+    $("cfg-wifi-beacon").value = currentCfg.wifi_beacon_int || 100;
+    $("cfg-wifi-dtim").value = currentCfg.wifi_dtim || 2;
+    $("cfg-wifi-isolate").checked = !!currentCfg.wifi_isolate;
+    $("cfg-wifi-wmm").checked = currentCfg.wifi_wmm !== false;
+    $("cfg-wifi-sgi").checked = currentCfg.wifi_short_gi !== false;
+    $("cfg-wifi-mac-mode").value = currentCfg.wifi_mac_mode || "disabled";
+    wifiMacList = Array.isArray(currentCfg.wifi_mac_list) ? [...currentCfg.wifi_mac_list] : [];
+    renderWiFiMacList();
+
     if (currentCfg.language && window.setLang) window.setLang(currentCfg.language);
     renderPortForwards();
     renderBoardVisual();
@@ -1281,9 +1531,26 @@ document.addEventListener("DOMContentLoaded", async () => {
       dhcp_start: $("cfg-dhcp-start").value.trim(),
       dhcp_end: $("cfg-dhcp-end").value.trim(),
       wifi_enabled: $("cfg-wifi-en").checked,
+      wifi_if: $("cfg-wifi-if").value.trim() || "wlan0",
       wifi_ssid: $("cfg-wifi-ssid").value,
-      wifi_channel: Number($("cfg-wifi-ch").value) || 6,
+      wifi_hidden: $("cfg-wifi-hidden").checked,
+      wifi_security: $("cfg-wifi-sec").value,
+      wifi_pmf: $("cfg-wifi-pmf").value,
       wifi_pass: $("cfg-wifi-pass").value,
+      wifi_band: $("cfg-wifi-band").value,
+      wifi_standard: $("cfg-wifi-std").value,
+      wifi_channel: Number($("cfg-wifi-ch").value) || 0,
+      wifi_width: Number($("cfg-wifi-width").value) || 20,
+      wifi_country: $("cfg-wifi-country").value,
+      wifi_txpower: Number($("cfg-wifi-txpower").value) || 0,
+      wifi_max_sta: Number($("cfg-wifi-maxsta").value) || 32,
+      wifi_beacon_int: Number($("cfg-wifi-beacon").value) || 100,
+      wifi_dtim: Number($("cfg-wifi-dtim").value) || 2,
+      wifi_isolate: $("cfg-wifi-isolate").checked,
+      wifi_wmm: $("cfg-wifi-wmm").checked,
+      wifi_short_gi: $("cfg-wifi-sgi").checked,
+      wifi_mac_mode: $("cfg-wifi-mac-mode").value,
+      wifi_mac_list: wifiMacList,
     });
     try {
       const r = await api("/api/config", { method: "POST", body: currentCfg });
@@ -1311,6 +1578,107 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
   $("btn-log-load").onclick = loadLogs;
   $("btn-ct-load").onclick = loadConntrack;
+
+  // Wi-Fi fine-grained controls
+  document.querySelectorAll(".wifi-sub-btn").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll(".wifi-sub-btn").forEach((x) => x.classList.toggle("active", x === b));
+      document.querySelectorAll(".wifisub").forEach((p) => p.classList.toggle("active", p.id === "wsub-" + b.dataset.wsub));
+      if (b.dataset.wsub === "scan") loadWiFiStatus();
+    };
+  });
+  $("cfg-wifi-if-sel").onchange = () => { $("cfg-wifi-if").value = $("cfg-wifi-if-sel").value; };
+  $("cfg-wifi-band").onchange = () => {
+    const b = $("cfg-wifi-band").value;
+    syncWiFiBandUI();
+    populateWiFiChannels(b, b === "5g" ? 36 : 6);
+  };
+  $("btn-wifi-eye").onclick = () => {
+    const p = $("cfg-wifi-pass");
+    p.type = p.type === "password" ? "text" : "password";
+  };
+  $("btn-wifi-status").onclick = loadWiFiStatus;
+  $("btn-wifi-scan").onclick = runWiFiScan;
+  $("btn-wifi-mac-add").onclick = () => {
+    const m = $("wifi-mac-in").value.trim().toUpperCase();
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(m)) { toast("Некорректный MAC (формат AA:BB:CC:DD:EE:FF)", true); return; }
+    if (!wifiMacList.includes(m)) wifiMacList.push(m);
+    $("wifi-mac-in").value = "";
+    renderWiFiMacList();
+  };
+
+  // Security / Anti-Hacking controls
+  $("btn-sec-refresh").onclick = loadSecurity;
+  $("btn-sec-save").onclick = async () => {
+    const wl = $("sec-whitelist").value.split(",").map((s) => s.trim()).filter(Boolean);
+    const body = {
+      ids_enabled: $("sec-ids-en").checked,
+      syn_flood_protect: $("sec-syn-prot").checked,
+      syn_rate_limit: Number($("sec-syn-limit").value) || 40,
+      portscan_protect: $("sec-portscan").checked,
+      invalid_drop: $("sec-invalid").checked,
+      icmp_stealth_wan: $("sec-icmp-stealth").checked,
+      icmp_rate_limit: Number($("sec-icmp-limit").value) || 10,
+      bruteforce_protect: $("sec-brute").checked,
+      ssh_rate_limit: Number($("sec-ssh-limit").value) || 5,
+      webui_max_attempts: Number($("sec-webui-max").value) || 5,
+      ban_duration_min: Number($("sec-ban-min").value) || 30,
+      wan_ssh_allow: $("sec-wan-ssh").checked,
+      wan_webui_rfc1918: $("sec-wan-webui").checked,
+      log_blocked: $("sec-log").checked,
+      strict_rp_filter: $("sec-rpf").checked,
+      blacklist: (lastSec && Array.isArray(lastSec.blacklist)) ? lastSec.blacklist : [],
+      whitelist: wl,
+    };
+    try {
+      const r = await api("/api/security/config", { method: "POST", body });
+      renderSecurity(r);
+      toast(r.warning ? "Сохранено с предупреждением: " + r.warning : "Политика безопасности применена");
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-sec-ban-add").onclick = async () => {
+    const ip = $("sec-ban-ip").value.trim();
+    if (!ip) return;
+    try {
+      const r = await api("/api/security/ban", { method: "POST", body: { action: "ban", ip } });
+      $("sec-ban-ip").value = "";
+      renderSecurity(r);
+      toast("Заблокирован: " + ip);
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-sec-clear-auto").onclick = async () => {
+    try {
+      const r = await api("/api/security/ban", { method: "POST", body: { action: "clear-autoban" } });
+      renderSecurity(r);
+      toast("Автоблокировки очищены");
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-ssh-toggle").onclick = async () => {
+    const enable = $("btn-ssh-toggle").dataset.next === "1";
+    try {
+      const r = await api("/api/security/ssh", { method: "POST", body: { action: "toggle", enable } });
+      renderSecurity(r);
+      toast(enable ? "SSH включён" : "SSH выключен");
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-ssh-pw-save").onclick = async () => {
+    const pw = $("sec-ssh-pw").value;
+    if (pw.length < 6) { toast("Пароль root должен быть не короче 6 символов", true); return; }
+    try {
+      const r = await api("/api/security/ssh", { method: "POST", body: { action: "set-root-pass", password: pw } });
+      $("sec-ssh-pw").value = "";
+      renderSecurity(r);
+      toast("Пароль root SSH установлен");
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-ssh-pw-clear").onclick = async () => {
+    if (!confirm("Разрешить вход по SSH без пароля?")) return;
+    try {
+      const r = await api("/api/security/ssh", { method: "POST", body: { action: "clear-root-pass" } });
+      renderSecurity(r);
+      toast("Пароль root SSH сброшен");
+    } catch (e) { toast(e.message, true); }
+  };
   const btnLsusb = $("btn-usb-lsusb");
   if (btnLsusb) {
     btnLsusb.onclick = () => {

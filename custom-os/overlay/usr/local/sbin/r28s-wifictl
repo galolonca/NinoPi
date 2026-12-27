@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# Wi-Fi radio status, connected stations & channel scanner for r28s-webui
+set -euo pipefail
+
+CMD="${1:-status}"
+
+cmd_status() {
+    local hostapd_running="false"
+    if [ -f /run/hostapd-r28s.pid ] && kill -0 "$(cat /run/hostapd-r28s.pid 2>/dev/null || echo 0)" 2>/dev/null; then
+        hostapd_running="true"
+    elif pgrep -f "hostapd.*r28s.conf" >/dev/null 2>&1; then
+        hostapd_running="true"
+    fi
+
+    local reg_country=""
+    if command -v iw >/dev/null 2>&1; then
+        reg_country="$(iw reg get 2>/dev/null | awk '/^country /{sub(":","",$2); print $2; exit}' || true)"
+    fi
+
+    local ifaces_json="["
+    local clients_json="["
+    local first_if=1
+    local first_cl=1
+
+    if command -v iw >/dev/null 2>&1; then
+        local cur_if="" cur_phy=""
+        while IFS= read -r line; do
+            case "${line}" in
+                phy#*)
+                    cur_phy="phy${line#phy#}"
+                    ;;
+                *"Interface "*)
+                    cur_if="$(echo "${line}" | awk '{print $2}')"
+                    [ -n "${cur_if}" ] || continue
+                    local info band24="false" band5="false" txpow="" ch="" freq="" width="" mode=""
+                    info="$(iw dev "${cur_if}" info 2>/dev/null || true)"
+                    ch="$(printf '%s\n' "${info}" | awk '/channel /{print $2; exit}' || true)"
+                    freq="$(printf '%s\n' "${info}" | awk '/channel /{gsub(/[()]/,"",$3); print $3; exit}' || true)"
+                    width="$(printf '%s\n' "${info}" | awk '/width:/{for(i=1;i<=NF;i++) if($i=="width:") print $(i+1); exit}' || true)"
+                    txpow="$(printf '%s\n' "${info}" | awk '/txpower /{print $2" "$3; exit}' || true)"
+                    mode="$(printf '%s\n' "${info}" | awk '/type /{print $2; exit}' || true)"
+                    if [ -n "${cur_phy}" ]; then
+                        local pinfo
+                        pinfo="$(iw phy "${cur_phy}" info 2>/dev/null || true)"
+                        printf '%s\n' "${pinfo}" | grep -q 'Band 1:' && band24="true"
+                        printf '%s\n' "${pinfo}" | grep -q 'Band 2:' && band5="true"
+                    fi
+                    local drv=""
+                    if [ -L "/sys/class/net/${cur_if}/device/driver" ]; then
+                        drv="$(basename "$(readlink -f "/sys/class/net/${cur_if}/device/driver" 2>/dev/null || true)")"
+                    fi
+                    [ "${first_if}" -eq 1 ] || ifaces_json="${ifaces_json},"
+                    first_if=0
+                    ifaces_json="${ifaces_json}$(jq -cn \
+                        --arg name "${cur_if}" \
+                        --arg phy "${cur_phy}" \
+                        --arg driver "${drv}" \
+                        --arg mode "${mode}" \
+                        --arg channel "${ch}" \
+                        --arg freq "${freq}" \
+                        --arg width "${width}" \
+                        --arg txpower "${txpow}" \
+                        --argjson supports_24g "${band24}" \
+                        --argjson supports_5g "${band5}" \
+                        '{name:$name,phy:$phy,driver:$driver,mode:$mode,channel:$channel,freq:$freq,width:$width,txpower:$txpower,supports_24g:$supports_24g,supports_5g:$supports_5g}')"
+
+                    # Connected stations
+                    local st_dump mac="" sig="" rx="" tx=""
+                    st_dump="$(iw dev "${cur_if}" station dump 2>/dev/null || true)"
+                    while IFS= read -r sl; do
+                        if [[ "${sl}" =~ ^Station[[:space:]]+([0-9a-fA-F:]+) ]]; then
+                            if [ -n "${mac}" ]; then
+                                local lip="" lhost=""
+                                if [ -r /var/lib/misc/dnsmasq.leases ]; then
+                                    lip="$(awk -v m="${mac,,}" 'tolower($2)==m {print $3; exit}' /var/lib/misc/dnsmasq.leases || true)"
+                                    lhost="$(awk -v m="${mac,,}" 'tolower($2)==m {print $4; exit}' /var/lib/misc/dnsmasq.leases || true)"
+                                fi
+                                [ "${first_cl}" -eq 1 ] || clients_json="${clients_json},"
+                                first_cl=0
+                                clients_json="${clients_json}$(jq -cn \
+                                    --arg iface "${cur_if}" \
+                                    --arg mac "${mac}" \
+                                    --arg ip "${lip}" \
+                                    --arg host "${lhost}" \
+                                    --arg signal "${sig}" \
+                                    --arg rx_rate "${rx}" \
+                                    --arg tx_rate "${tx}" \
+                                    '{iface:$iface,mac:$mac,ip:$ip,host:$host,signal:$signal,rx_rate:$rx_rate,tx_rate:$tx_rate}')"
+                            fi
+                            mac="${BASH_REMATCH[1]}"
+                            sig=""; rx=""; tx=""
+                        elif [[ "${sl}" == *"signal:"* ]]; then
+                            sig="$(echo "${sl}" | awk '{print $2" dBm"}')"
+                        elif [[ "${sl}" == *"rx bitrate:"* ]]; then
+                            rx="$(echo "${sl}" | awk '{print $3" "$4}')"
+                        elif [[ "${sl}" == *"tx bitrate:"* ]]; then
+                            tx="$(echo "${sl}" | awk '{print $3" "$4}')"
+                        fi
+                    done <<< "${st_dump}"
+                    if [ -n "${mac}" ]; then
+                        local lip="" lhost=""
+                        if [ -r /var/lib/misc/dnsmasq.leases ]; then
+                            lip="$(awk -v m="${mac,,}" 'tolower($2)==m {print $3; exit}' /var/lib/misc/dnsmasq.leases || true)"
+                            lhost="$(awk -v m="${mac,,}" 'tolower($2)==m {print $4; exit}' /var/lib/misc/dnsmasq.leases || true)"
+                        fi
+                        [ "${first_cl}" -eq 1 ] || clients_json="${clients_json},"
+                        first_cl=0
+                        clients_json="${clients_json}$(jq -cn \
+                            --arg iface "${cur_if}" \
+                            --arg mac "${mac}" \
+                            --arg ip "${lip}" \
+                            --arg host "${lhost}" \
+                            --arg signal "${sig}" \
+                            --arg rx_rate "${rx}" \
+                            --arg tx_rate "${tx}" \
+                            '{iface:$iface,mac:$mac,ip:$ip,host:$host,signal:$signal,rx_rate:$rx_rate,tx_rate:$tx_rate}')"
+                    fi
+                    ;;
+            esac
+        done < <(iw dev 2>/dev/null || true)
+    fi
+
+    ifaces_json="${ifaces_json}]"
+    clients_json="${clients_json}]"
+
+    local hlog=""
+    if [ -r /var/log/r28s/hostapd.log ]; then
+        hlog="$(tail -n 30 /var/log/r28s/hostapd.log 2>/dev/null || true)"
+    fi
+
+    jq -n \
+        --argjson interfaces "${ifaces_json}" \
+        --argjson hostapd_running "${hostapd_running}" \
+        --arg reg_country "${reg_country}" \
+        --argjson clients "${clients_json}" \
+        --arg hostapd_log "${hlog}" \
+        '{interfaces:$interfaces,hostapd_running:$hostapd_running,reg_country:$reg_country,clients:$clients,hostapd_log:$hostapd_log}'
+}
+
+freq_to_ch() {
+    local f="$1"
+    if [ "${f}" -ge 2412 ] && [ "${f}" -le 2472 ]; then
+        echo $(( (f - 2407) / 5 ))
+    elif [ "${f}" -eq 2484 ]; then
+        echo 14
+    elif [ "${f}" -ge 5170 ] && [ "${f}" -le 5835 ]; then
+        echo $(( (f - 5000) / 5 ))
+    else
+        echo 0
+    fi
+}
+
+cmd_scan() {
+    local iface="${1:-wlan0}"
+    if [[ ! "${iface}" =~ ^[A-Za-z0-9._-]{1,20}$ ]]; then
+        jq -n '{error:"invalid interface",networks:[],recommended_24g:6,recommended_5g:36}'
+        return 1
+    fi
+    if ! command -v iw >/dev/null 2>&1 || ! ip link show "${iface}" >/dev/null 2>&1; then
+        jq -n '{networks:[],recommended_24g:6,recommended_5g:36,warning:"Wi-Fi интерфейс не найден"}'
+        return 0
+    fi
+    ip link set "${iface}" up 2>/dev/null || true
+    local raw
+    raw="$(iw dev "${iface}" scan 2>/dev/null || true)"
+    if [ -z "${raw}" ]; then
+        jq -n '{networks:[],recommended_24g:6,recommended_5g:36,warning:"Нет результатов сканирования (адаптер занят AP или нет сетей)"}'
+        return 0
+    fi
+
+    local nets_json="[" first=1 bssid="" freq=0 sig="-100" ssid="" sec="Open"
+    flush_net() {
+        [ -n "${bssid}" ] || return 0
+        local ch band="2.4g"
+        ch="$(freq_to_ch "${freq}")"
+        [ "${freq}" -ge 5000 ] && band="5g"
+        [ "${first}" -eq 1 ] || nets_json="${nets_json},"
+        first=0
+        nets_json="${nets_json}$(jq -cn \
+            --arg bssid "${bssid}" \
+            --arg ssid "${ssid:-<hidden>}" \
+            --argjson freq "${freq}" \
+            --argjson channel "${ch}" \
+            --arg band "${band}" \
+            --arg signal_dbm "${sig}" \
+            --arg security "${sec}" \
+            '{bssid:$bssid,ssid:$ssid,freq:$freq,channel:$channel,band:$band,signal_dbm:($signal_dbm|tonumber? // -100),security:$security}')"
+    }
+
+    while IFS= read -r line; do
+        if [[ "${line}" =~ ^BSS[[:space:]]+([0-9a-fA-F:]{17}) ]]; then
+            flush_net
+            bssid="${BASH_REMATCH[1]}"
+            freq=0; sig="-100"; ssid=""; sec="Open"
+        elif [[ "${line}" =~ ^[[:space:]]*freq:[[:space:]]*([0-9]+) ]]; then
+            freq="${BASH_REMATCH[1]}"
+        elif [[ "${line}" =~ ^[[:space:]]*signal:[[:space:]]*(-?[0-9.]+) ]]; then
+            sig="${BASH_REMATCH[1]}"
+        elif [[ "${line}" =~ ^[[:space:]]*SSID:[[:space:]]*(.*)$ ]]; then
+            ssid="${BASH_REMATCH[1]}"
+        elif [[ "${line}" == *"RSN:"* ]]; then
+            sec="WPA2"
+        elif [[ "${line}" == *"SAE"* ]]; then
+            sec="WPA3"
+        elif [[ "${line}" == *"WPA:"* ]] && [ "${sec}" = "Open" ]; then
+            sec="WPA"
+        fi
+    done <<< "${raw}"
+    flush_net
+    nets_json="${nets_json}]"
+
+    printf '%s' "${nets_json}" | jq '{
+        networks: (sort_by(-.signal_dbm)),
+        recommended_24g: (
+            . as $all |
+            [1, 6, 11] | min_by(. as $c | [$all[] | select(.band == "2.4g" and ((.channel - $c) | length) <= 2)] | length)
+        ),
+        recommended_5g: (
+            . as $all |
+            [36, 40, 44, 48, 149, 153, 157, 161] | min_by(. as $c | [$all[] | select(.band == "5g" and .channel == $c)] | length)
+        )
+    }'
+}
+
+case "${CMD}" in
+    status) cmd_status ;;
+    scan)   cmd_scan "${2:-wlan0}" ;;
+    *)
+        echo "Usage: $0 {status|scan <iface>}" >&2
+        exit 1
+        ;;
+esac

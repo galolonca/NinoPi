@@ -45,6 +45,7 @@ type Server struct {
 	authPath string
 	mu       sync.Mutex
 	auth     AuthStore
+	lg       *loginGuard
 	mux      *http.ServeMux
 }
 
@@ -171,6 +172,7 @@ func newServer(cfgPath, authPath string) (*Server, error) {
 		cfgPath:  cfgPath,
 		authPath: authPath,
 		auth:     a,
+		lg:       newLoginGuard(),
 		mux:      http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -216,6 +218,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/android/screen", s.requireAuth(s.handleAndroidScreen))
 	s.mux.HandleFunc("POST /api/android/input", s.requireAuth(s.handleAndroidInput))
 	s.mux.HandleFunc("POST /api/android/route", s.requireAuth(s.handleAndroidRoute))
+
+	// Security / IPS / Brute-force & Wi-Fi Scanner
+	s.mux.HandleFunc("GET /api/security/status", s.requireAuth(s.handleSecurityStatus))
+	s.mux.HandleFunc("POST /api/security/config", s.requireAuth(s.handleSecurityConfig))
+	s.mux.HandleFunc("POST /api/security/ban", s.requireAuth(s.handleSecurityBan))
+	s.mux.HandleFunc("POST /api/security/ssh", s.requireAuth(s.handleSecuritySSH))
+	s.mux.HandleFunc("GET /api/wifi/status", s.requireAuth(s.handleWiFiStatus))
+	s.mux.HandleFunc("POST /api/wifi/scan", s.requireAuth(s.handleWiFiScan))
 
 	// Diagnostics & Backup
 	s.mux.HandleFunc("POST /api/diag", s.requireAuth(s.handleDiag))

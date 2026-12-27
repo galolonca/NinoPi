@@ -1,0 +1,656 @@
+package main
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const securityLogPath = "/var/log/r28s/security.log"
+
+var (
+	reSecCounter = regexp.MustCompile(`packets\s+(\d+).*?comment\s+"(sec_[a-z_]+)"`)
+	reAutobanSet = regexp.MustCompile(`set\s+autoban_v4\s*\{[\s\S]*?elements\s*=\s*\{([\s\S]*?)\}`)
+	reIPv4Token  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+)
+
+type SecurityConfig struct {
+	IDSEnabled        bool     `json:"ids_enabled"`
+	SynFloodProtect   bool     `json:"syn_flood_protect"`
+	SynRateLimit      int      `json:"syn_rate_limit"`
+	PortscanProtect   bool     `json:"portscan_protect"`
+	InvalidDrop       bool     `json:"invalid_drop"`
+	ICMPStealthWAN    bool     `json:"icmp_stealth_wan"`
+	ICMPRateLimit     int      `json:"icmp_rate_limit"`
+	BruteforceProtect bool     `json:"bruteforce_protect"`
+	SSHRateLimit      int      `json:"ssh_rate_limit"`
+	WebUIMaxAttempts  int      `json:"webui_max_attempts"`
+	BanDurationMin    int      `json:"ban_duration_min"`
+	WANSSHAllow       bool     `json:"wan_ssh_allow"`
+	WANWebUIRFC1918   bool     `json:"wan_webui_rfc1918"`
+	LogBlocked        bool     `json:"log_blocked"`
+	StrictRPFilter    bool     `json:"strict_rp_filter"`
+	Blacklist         []string `json:"blacklist"`
+	Whitelist         []string `json:"whitelist"`
+}
+
+func defaultSecurityConfig() SecurityConfig {
+	return SecurityConfig{
+		IDSEnabled:        true,
+		SynFloodProtect:   true,
+		SynRateLimit:      40,
+		PortscanProtect:   true,
+		InvalidDrop:       true,
+		ICMPStealthWAN:    false,
+		ICMPRateLimit:     10,
+		BruteforceProtect: true,
+		SSHRateLimit:      5,
+		WebUIMaxAttempts:  5,
+		BanDurationMin:    30,
+		WANSSHAllow:       false,
+		WANWebUIRFC1918:   true,
+		LogBlocked:        true,
+		StrictRPFilter:    true,
+		Blacklist:         []string{},
+		Whitelist:         []string{"192.168.10.0/24", "127.0.0.1"},
+	}
+}
+
+type failEntry struct {
+	Count       int
+	LockedUntil time.Time
+	LastFail    time.Time
+}
+
+type loginGuard struct {
+	mu      sync.Mutex
+	entries map[string]*failEntry
+}
+
+func newLoginGuard() *loginGuard {
+	return &loginGuard{entries: make(map[string]*failEntry)}
+}
+
+func clientIPFromReq(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		return strings.TrimSpace(r.RemoteAddr)
+	}
+	return host
+}
+
+func ipInList(ipStr string, list []string) bool {
+	ip := net.ParseIP(ipStr)
+	if ip == nil {
+		return false
+	}
+	for _, raw := range list {
+		e := strings.TrimSpace(raw)
+		if e == "" {
+			continue
+		}
+		if strings.Contains(e, "/") {
+			if _, cidr, err := net.ParseCIDR(e); err == nil && cidr.Contains(ip) {
+				return true
+			}
+		} else if parsed := net.ParseIP(e); parsed != nil && parsed.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendSecurityLog(tag, msg string) {
+	if err := os.MkdirAll(filepath.Dir(securityLogPath), 0700); err != nil {
+		return
+	}
+	f, err := os.OpenFile(securityLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	line := fmt.Sprintf("[%s] [%s] %s\n", time.Now().UTC().Format(time.RFC3339), tag, msg)
+	_, _ = f.WriteString(line)
+}
+
+func (s *Server) readConfigMap() map[string]any {
+	b, err := os.ReadFile(s.cfgPath)
+	if err != nil {
+		b, err = os.ReadFile("/etc/r28s/config.default.json")
+	}
+	cfg := make(map[string]any)
+	if err == nil {
+		_ = json.Unmarshal(b, &cfg)
+	}
+	return cfg
+}
+
+func (s *Server) writeConfigMap(cfg map[string]any) error {
+	if err := os.MkdirAll(filepath.Dir(s.cfgPath), 0700); err != nil {
+		return err
+	}
+	pretty, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.cfgPath + ".tmp"
+	if err := os.WriteFile(tmp, append(pretty, '\n'), 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.cfgPath)
+}
+
+func (s *Server) getSecurityConfig() SecurityConfig {
+	sc := defaultSecurityConfig()
+	cfg := s.readConfigMap()
+	raw, ok := cfg["security"]
+	if !ok {
+		return sc
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return sc
+	}
+	_ = json.Unmarshal(b, &sc)
+	if sc.SynRateLimit <= 0 {
+		sc.SynRateLimit = 40
+	}
+	if sc.ICMPRateLimit <= 0 {
+		sc.ICMPRateLimit = 10
+	}
+	if sc.SSHRateLimit <= 0 {
+		sc.SSHRateLimit = 5
+	}
+	if sc.WebUIMaxAttempts <= 0 {
+		sc.WebUIMaxAttempts = 5
+	}
+	if sc.BanDurationMin <= 0 {
+		sc.BanDurationMin = 30
+	}
+	if sc.Blacklist == nil {
+		sc.Blacklist = []string{}
+	}
+	if sc.Whitelist == nil {
+		sc.Whitelist = []string{}
+	}
+	return sc
+}
+
+func (s *Server) checkLoginLocked(ip string) (bool, int) {
+	if ip == "127.0.0.1" || ip == "::1" || ip == "" {
+		return false, 0
+	}
+	sc := s.getSecurityConfig()
+	if !sc.BruteforceProtect || ipInList(ip, sc.Whitelist) {
+		return false, 0
+	}
+	s.lg.mu.Lock()
+	defer s.lg.mu.Unlock()
+	ent, ok := s.lg.entries[ip]
+	if !ok || ent.LockedUntil.IsZero() {
+		return false, 0
+	}
+	rem := time.Until(ent.LockedUntil)
+	if rem <= 0 {
+		ent.LockedUntil = time.Time{}
+		ent.Count = 0
+		return false, 0
+	}
+	mins := int(rem.Minutes()) + 1
+	return true, mins
+}
+
+func (s *Server) recordLoginFailure(ip string) {
+	if ip == "127.0.0.1" || ip == "::1" || ip == "" {
+		return
+	}
+	sc := s.getSecurityConfig()
+	appendSecurityLog("LOGIN_FAIL", "Failed WebUI login from "+ip)
+	if !sc.BruteforceProtect || ipInList(ip, sc.Whitelist) {
+		return
+	}
+	s.lg.mu.Lock()
+	ent, ok := s.lg.entries[ip]
+	if !ok {
+		ent = &failEntry{}
+		s.lg.entries[ip] = ent
+	}
+	if !ent.LastFail.IsZero() && time.Since(ent.LastFail) > time.Duration(sc.BanDurationMin)*time.Minute {
+		ent.Count = 0
+	}
+	ent.Count++
+	ent.LastFail = time.Now()
+	locked := false
+	if ent.Count >= sc.WebUIMaxAttempts {
+		ent.LockedUntil = time.Now().Add(time.Duration(sc.BanDurationMin) * time.Minute)
+		locked = true
+	}
+	s.lg.mu.Unlock()
+	if locked {
+		appendSecurityLog("AUTOBAN", fmt.Sprintf("WebUI brute-force ban for %s (%dm)", ip, sc.BanDurationMin))
+		if isValidIPv4(ip) {
+			elem := fmt.Sprintf("{ %s timeout %dm }", ip, sc.BanDurationMin)
+			_, _ = runCmd(5*time.Second, "nft", "add", "element", "inet", "r28s", "autoban_v4", elem)
+		}
+	}
+}
+
+func (s *Server) recordLoginSuccess(ip string) {
+	s.lg.mu.Lock()
+	delete(s.lg.entries, ip)
+	s.lg.mu.Unlock()
+	appendSecurityLog("LOGIN_OK", "WebUI login succeeded from "+ip)
+}
+
+func (s *Server) clearLoginLockout(ip string) {
+	s.lg.mu.Lock()
+	delete(s.lg.entries, ip)
+	s.lg.mu.Unlock()
+}
+
+func (s *Server) clearAllLoginLockouts() {
+	s.lg.mu.Lock()
+	s.lg.entries = make(map[string]*failEntry)
+	s.lg.mu.Unlock()
+}
+
+func (s *Server) listLoginLockouts() []string {
+	s.lg.mu.Lock()
+	defer s.lg.mu.Unlock()
+	now := time.Now()
+	out := []string{}
+	for ip, ent := range s.lg.entries {
+		if ent.LockedUntil.After(now) {
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
+func isRootPasswordEmpty() bool {
+	b, err := os.ReadFile("/etc/shadow")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "root:") {
+			parts := strings.Split(line, ":")
+			return len(parts) >= 2 && parts[1] == ""
+		}
+	}
+	return false
+}
+
+func sanitizeCIDRList(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool)
+	for _, raw := range in {
+		e := strings.TrimSpace(raw)
+		if e == "" {
+			continue
+		}
+		if !isValidCIDRorIPv4(e) {
+			return nil, fmt.Errorf("некорректный IP/CIDR: %s", e)
+		}
+		if !seen[e] {
+			seen[e] = true
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) buildSecurityStatus() map[string]any {
+	sc := s.getSecurityConfig()
+	cfg := s.readConfigMap()
+
+	// Counters & autoban set from live nftables
+	counters := map[string]int64{
+		"sec_blacklist": 0,
+		"sec_autoban":   0,
+		"sec_invalid":   0,
+		"sec_portscan":  0,
+		"sec_synflood":  0,
+		"sec_ssh_brute": 0,
+	}
+	autobanSet := make(map[string]bool)
+	for _, ip := range s.listLoginLockouts() {
+		autobanSet[ip] = true
+	}
+	if nftOut, err := runCmdStdout(5*time.Second, "nft", "list", "table", "inet", "r28s"); err == nil {
+		txt := string(nftOut)
+		for _, m := range reSecCounter.FindAllStringSubmatch(txt, -1) {
+			if n, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				counters[m[2]] += n
+			}
+		}
+		if sm := reAutobanSet.FindStringSubmatch(txt); len(sm) >= 2 {
+			for _, ip := range reIPv4Token.FindAllString(sm[1], -1) {
+				autobanSet[ip] = true
+			}
+		}
+	}
+	autoban := make([]string, 0, len(autobanSet))
+	for ip := range autobanSet {
+		autoban = append(autoban, ip)
+	}
+
+	// Audit checks
+	s.mu.Lock()
+	defPass := subtle.ConstantTimeCompare([]byte(hashPassword(s.auth.SaltHex, defaultPass)), []byte(s.auth.HashHex)) == 1
+	s.mu.Unlock()
+	rootEmpty := isRootPasswordEmpty()
+
+	wifiSec, _ := cfg["wifi_security"].(string)
+	if wifiSec == "" {
+		wifiSec = "wpa2"
+	}
+	wifiEn, _ := cfg["wifi_enabled"].(bool)
+	adblockEn, _ := cfg["adblock_enabled"].(bool)
+
+	audit := map[string]bool{
+		"default_webui_pass": defPass,
+		"root_empty_pass":    rootEmpty,
+		"wan_ssh_closed":     !sc.WANSSHAllow,
+		"wan_webui_closed":   !sc.WANWebUIRFC1918,
+		"ids_active":         sc.IDSEnabled && sc.SynFloodProtect && sc.PortscanProtect,
+		"bruteforce_active":  sc.BruteforceProtect,
+		"wifi_strong_sec":    !wifiEn || (wifiSec != "open"),
+		"adblock_active":     adblockEn,
+	}
+
+	score := 0
+	if !defPass {
+		score += 20
+	}
+	if !rootEmpty {
+		score += 15
+	}
+	if audit["wan_ssh_closed"] {
+		score += 15
+	}
+	if audit["wan_webui_closed"] {
+		score += 10
+	}
+	if audit["ids_active"] {
+		score += 20
+	}
+	if audit["bruteforce_active"] {
+		score += 10
+	}
+	if audit["wifi_strong_sec"] {
+		score += 5
+	}
+	if audit["adblock_active"] {
+		score += 5
+	}
+
+	sshRunning := false
+	if _, err := runCmd(4*time.Second, "rc-service", "sshd", "status"); err == nil {
+		sshRunning = true
+	}
+
+	// Security events (security.log + kernel [R28S-SEC] lines)
+	events := []string{}
+	if b, err := os.ReadFile(securityLogPath); err == nil {
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) > 80 {
+			lines = lines[len(lines)-80:]
+		}
+		for _, l := range lines {
+			if strings.TrimSpace(l) != "" {
+				events = append(events, l)
+			}
+		}
+	}
+	if dOut, err := runCmdStdout(4*time.Second, "dmesg"); err == nil {
+		for _, l := range strings.Split(string(dOut), "\n") {
+			if strings.Contains(l, "[R28S-SEC]") {
+				events = append(events, strings.TrimSpace(l))
+			}
+		}
+	}
+	if len(events) > 100 {
+		events = events[len(events)-100:]
+	}
+
+	return map[string]any{
+		"config":         sc,
+		"audit_score":    score,
+		"audit":          audit,
+		"autoban":        autoban,
+		"blacklist":      sc.Blacklist,
+		"counters":       counters,
+		"ssh_running":    sshRunning,
+		"ssh_empty_pass": rootEmpty,
+		"events":         strings.Join(events, "\n"),
+	}
+}
+
+func (s *Server) handleSecurityStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildSecurityStatus())
+}
+
+func (s *Server) handleSecurityConfig(w http.ResponseWriter, r *http.Request) {
+	var sc SecurityConfig
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&sc); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if sc.SynRateLimit < 5 || sc.SynRateLimit > 1000 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Лимит SYN должен быть 5–1000/сек"})
+		return
+	}
+	if sc.ICMPRateLimit < 1 || sc.ICMPRateLimit > 500 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Лимит ICMP должен быть 1–500/сек"})
+		return
+	}
+	if sc.SSHRateLimit < 1 || sc.SSHRateLimit > 60 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Лимит SSH должен быть 1–60/мин"})
+		return
+	}
+	if sc.WebUIMaxAttempts < 1 || sc.WebUIMaxAttempts > 50 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Максимум попыток входа: 1–50"})
+		return
+	}
+	if sc.BanDurationMin < 1 || sc.BanDurationMin > 10080 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Длительность бана: 1–10080 мин"})
+		return
+	}
+	bl, err := sanitizeCIDRList(sc.Blacklist)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	wl, err := sanitizeCIDRList(sc.Whitelist)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	sc.Blacklist = bl
+	sc.Whitelist = wl
+
+	cfg := s.readConfigMap()
+	cfg["security"] = sc
+	if err := s.writeConfigMap(cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	out, err := runCmd(20*time.Second, "/usr/local/sbin/r28s-fwapply")
+	appendSecurityLog("CONFIG", "Security policy updated and firewall reloaded")
+	resp := s.buildSecurityStatus()
+	if err != nil {
+		resp["warning"] = strings.TrimSpace(string(out))
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSecurityBan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+		IP     string `json:"ip"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	sc := s.getSecurityConfig()
+	target := strings.TrimSpace(req.IP)
+
+	switch req.Action {
+	case "ban":
+		if target == "" || !isValidCIDRorIPv4(target) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный IP/CIDR"})
+			return
+		}
+		if target == "127.0.0.1" || target == "127.0.0.1/32" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Нельзя заблокировать localhost"})
+			return
+		}
+		sc.Blacklist, _ = sanitizeCIDRList(append(sc.Blacklist, target))
+		cfg := s.readConfigMap()
+		cfg["security"] = sc
+		if err := s.writeConfigMap(cfg); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		_, _ = runCmd(5*time.Second, "nft", "add", "element", "inet", "r28s", "blacklist_v4", "{ "+target+" }")
+		_, _ = runCmd(20*time.Second, "/usr/local/sbin/r28s-fwapply")
+		appendSecurityLog("BAN", "Manually banned "+target)
+	case "unban":
+		if target == "" || !isValidCIDRorIPv4(target) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный IP/CIDR"})
+			return
+		}
+		nextBL := make([]string, 0, len(sc.Blacklist))
+		for _, e := range sc.Blacklist {
+			if e != target {
+				nextBL = append(nextBL, e)
+			}
+		}
+		sc.Blacklist = nextBL
+		cfg := s.readConfigMap()
+		cfg["security"] = sc
+		_ = s.writeConfigMap(cfg)
+		s.clearLoginLockout(target)
+		_, _ = runCmd(5*time.Second, "nft", "delete", "element", "inet", "r28s", "autoban_v4", "{ "+target+" }")
+		_, _ = runCmd(20*time.Second, "/usr/local/sbin/r28s-fwapply")
+		appendSecurityLog("UNBAN", "Unbanned "+target)
+	case "clear-autoban":
+		s.clearAllLoginLockouts()
+		_, _ = runCmd(5*time.Second, "nft", "flush", "set", "inet", "r28s", "autoban_v4")
+		appendSecurityLog("CLEAR_AUTOBAN", "Cleared all dynamic autobans and WebUI lockouts")
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown action"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.buildSecurityStatus())
+}
+
+func (s *Server) handleSecuritySSH(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action   string `json:"action"`
+		Enable   bool   `json:"enable"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	switch req.Action {
+	case "toggle":
+		if req.Enable {
+			_, _ = runCmd(15*time.Second, "rc-update", "add", "sshd", "default")
+			if out, err := runCmd(15*time.Second, "rc-service", "sshd", "start"); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
+				return
+			}
+			appendSecurityLog("SSH", "SSH service enabled")
+		} else {
+			_, _ = runCmd(15*time.Second, "rc-service", "sshd", "stop")
+			_, _ = runCmd(15*time.Second, "rc-update", "del", "sshd", "default")
+			appendSecurityLog("SSH", "SSH service disabled")
+		}
+	case "set-root-pass":
+		if len(req.Password) < 6 || strings.ContainsAny(req.Password, "\r\n:") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Пароль root должен быть не короче 6 символов (без ':' и переносов)"})
+			return
+		}
+		if out, err := runCmdStdin(10*time.Second, "root:"+req.Password+"\n", "chpasswd"); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
+			return
+		}
+		if b, err := os.ReadFile("/etc/ssh/sshd_config"); err == nil {
+			txt := regexp.MustCompile(`(?m)^#*PermitEmptyPasswords.*$`).ReplaceAllString(string(b), "PermitEmptyPasswords no")
+			_ = os.WriteFile("/etc/ssh/sshd_config", []byte(txt), 0644)
+		}
+		_, _ = runCmd(15*time.Second, "rc-service", "sshd", "restart")
+		appendSecurityLog("SSH", "Root password set; PermitEmptyPasswords disabled")
+	case "clear-root-pass":
+		if out, err := runCmd(10*time.Second, "passwd", "-d", "root"); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
+			return
+		}
+		if b, err := os.ReadFile("/etc/ssh/sshd_config"); err == nil {
+			txt := regexp.MustCompile(`(?m)^#*PermitEmptyPasswords.*$`).ReplaceAllString(string(b), "PermitEmptyPasswords yes")
+			_ = os.WriteFile("/etc/ssh/sshd_config", []byte(txt), 0644)
+		}
+		_, _ = runCmd(15*time.Second, "rc-service", "sshd", "restart")
+		appendSecurityLog("SSH", "Root password cleared; PermitEmptyPasswords enabled")
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown action"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.buildSecurityStatus())
+}
+
+func (s *Server) handleWiFiStatus(w http.ResponseWriter, r *http.Request) {
+	out, err := runCmdStdout(12*time.Second, "/usr/local/sbin/r28s-wifictl", "status")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"interfaces":      []any{},
+			"hostapd_running": false,
+			"reg_country":     "",
+			"clients":         []any{},
+			"hostapd_log":     "",
+		})
+		return
+	}
+	writeRawJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleWiFiScan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Iface string `json:"iface"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	iface := strings.TrimSpace(req.Iface)
+	if iface == "" {
+		iface = "wlan0"
+	}
+	if !reIface.MatchString(iface) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный Wi-Fi интерфейс"})
+		return
+	}
+	out, err := runCmdStdout(25*time.Second, "/usr/local/sbin/r28s-wifictl", "scan", iface)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"networks":        []any{},
+			"recommended_24g": 6,
+			"recommended_5g":  36,
+			"warning":         strings.TrimSpace(string(out)),
+		})
+		return
+	}
+	writeRawJSON(w, http.StatusOK, out)
+}

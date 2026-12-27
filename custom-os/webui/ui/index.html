@@ -29,6 +29,7 @@
         <button class="nav-btn" data-tab="android" data-i18n="nav_android">APK / Android VPN</button>
         <button class="nav-btn" data-tab="vpn" data-i18n="nav_vpn">VPN Клиент</button>
         <button class="nav-btn" data-tab="net" data-i18n="nav_net">Сеть и Файрвол</button>
+        <button class="nav-btn" data-tab="sec" data-i18n="nav_sec">Безопасность</button>
         <button class="nav-btn" data-tab="diag" data-i18n="nav_diag">Утилиты и Диагностика</button>
         <button class="nav-btn" data-tab="sys" data-i18n="nav_sys">Система</button>
       </nav>
@@ -653,12 +654,140 @@
             </div>
 
             <div id="insp-wifi" class="insp-pane">
-              <label class="switch"><input type="checkbox" id="cfg-wifi-en" /><span>Включить Wi-Fi точку доступа (hostapd)</span></label>
-              <div class="row gap">
-                <label class="grow">SSID <input id="cfg-wifi-ssid" /></label>
-                <label>Канал <input id="cfg-wifi-ch" type="number" min="1" max="165" /></label>
+              <div class="wifi-sub-tabs">
+                <button class="wifi-sub-btn active" data-wsub="basic" data-i18n="wifi_sub_basic">Основное</button>
+                <button class="wifi-sub-btn" data-wsub="radio" data-i18n="wifi_sub_radio">Радио</button>
+                <button class="wifi-sub-btn" data-wsub="scan" data-i18n="wifi_sub_scan">Эфир / Клиенты</button>
+                <button class="wifi-sub-btn" data-wsub="mac" data-i18n="wifi_sub_mac">MAC-фильтр</button>
               </div>
-              <label>Пароль Wi-Fi <input id="cfg-wifi-pass" type="password" /></label>
+
+              <div id="wsub-basic" class="wifisub active">
+                <label class="switch"><input type="checkbox" id="cfg-wifi-en" /><span>Включить Wi-Fi точку доступа (hostapd)</span></label>
+                <div class="row gap" style="margin-top:0">
+                  <label class="grow">Адаптер
+                    <select id="cfg-wifi-if-sel"></select>
+                  </label>
+                  <label style="width:110px">Интерфейс
+                    <input id="cfg-wifi-if" placeholder="wlan0" />
+                  </label>
+                </div>
+                <label>SSID (имя сети) <input id="cfg-wifi-ssid" maxlength="32" /></label>
+                <label class="switch"><input type="checkbox" id="cfg-wifi-hidden" /><span>Скрытая сеть (не транслировать SSID)</span></label>
+                <div class="grid-2" style="gap:8px;margin-bottom:0">
+                  <label>Шифрование
+                    <select id="cfg-wifi-sec">
+                      <option value="wpa2">WPA2-PSK (AES)</option>
+                      <option value="wpa2_wpa3">WPA2 / WPA3 Mixed</option>
+                      <option value="wpa3">WPA3-SAE</option>
+                      <option value="open">Открытая (без пароля)</option>
+                    </select>
+                  </label>
+                  <label>PMF (802.11w)
+                    <select id="cfg-wifi-pmf">
+                      <option value="disabled">Выкл</option>
+                      <option value="optional">Опционально</option>
+                      <option value="required">Обязательно</option>
+                    </select>
+                  </label>
+                </div>
+                <label>Пароль Wi-Fi
+                  <div class="pass-wrap">
+                    <input id="cfg-wifi-pass" type="password" class="grow" />
+                    <button type="button" class="btn sm" id="btn-wifi-eye" title="Показать/скрыть">👁</button>
+                  </div>
+                </label>
+              </div>
+
+              <div id="wsub-radio" class="wifisub">
+                <div class="grid-2" style="gap:8px;margin-bottom:0">
+                  <label>Диапазон (частота)
+                    <select id="cfg-wifi-band">
+                      <option value="2.4g">2.4 ГГц</option>
+                      <option value="5g">5 ГГц</option>
+                    </select>
+                  </label>
+                  <label>Стандарт
+                    <select id="cfg-wifi-std">
+                      <option value="n">802.11n (Wi-Fi 4)</option>
+                      <option value="ac">802.11ac (Wi-Fi 5)</option>
+                      <option value="ax">802.11ax (Wi-Fi 6)</option>
+                      <option value="legacy">Legacy (a/b/g)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="grid-2" style="gap:8px;margin-bottom:0">
+                  <label>Канал
+                    <select id="cfg-wifi-ch"></select>
+                  </label>
+                  <label>Ширина канала
+                    <select id="cfg-wifi-width">
+                      <option value="20">20 МГц</option>
+                      <option value="40">40 МГц</option>
+                      <option value="80">80 МГц (5 ГГц)</option>
+                      <option value="160">160 МГц (5 ГГц)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="grid-2" style="gap:8px;margin-bottom:0">
+                  <label>Страна (regdom)
+                    <select id="cfg-wifi-country">
+                      <option value="RU">RU (Россия)</option>
+                      <option value="US">US (США)</option>
+                      <option value="DE">DE (Германия / EU)</option>
+                      <option value="GB">GB (Великобритания)</option>
+                      <option value="JP">JP (Япония)</option>
+                      <option value="CN">CN (Китай)</option>
+                      <option value="UA">UA (Украина)</option>
+                      <option value="KZ">KZ (Казахстан)</option>
+                    </select>
+                  </label>
+                  <label>Мощность, dBm (0=auto)
+                    <input id="cfg-wifi-txpower" type="number" min="0" max="30" value="0" />
+                  </label>
+                </div>
+                <div class="grid-3" style="gap:8px;margin-bottom:8px">
+                  <label>Макс. клиентов <input id="cfg-wifi-maxsta" type="number" min="1" max="128" value="32" /></label>
+                  <label>Beacon (мс) <input id="cfg-wifi-beacon" type="number" min="50" max="1000" value="100" /></label>
+                  <label>DTIM <input id="cfg-wifi-dtim" type="number" min="1" max="10" value="2" /></label>
+                </div>
+                <label class="switch"><input type="checkbox" id="cfg-wifi-isolate" /><span>Изоляция клиентов (AP isolation)</span></label>
+                <label class="switch"><input type="checkbox" id="cfg-wifi-wmm" /><span>WMM (QoS для Wi-Fi)</span></label>
+                <label class="switch"><input type="checkbox" id="cfg-wifi-sgi" /><span>Short Guard Interval (ускорение)</span></label>
+              </div>
+
+              <div id="wsub-scan" class="wifisub">
+                <div class="row between wrap" style="gap:8px;margin-bottom:8px">
+                  <span id="wifi-live-status" class="badge">—</span>
+                  <div class="row gap" style="margin-top:0">
+                    <button type="button" class="btn sm" id="btn-wifi-status">Обновить</button>
+                    <button type="button" class="btn sm primary" id="btn-wifi-scan">Сканировать эфир</button>
+                  </div>
+                </div>
+                <div id="wifi-rec-ch" class="chips" style="margin-bottom:8px"></div>
+                <div class="tbl-scroll" style="max-height:170px;overflow-y:auto">
+                  <table class="tbl compact"><thead><tr><th>SSID</th><th>Канал</th><th>Сигнал</th><th>Защита</th></tr></thead><tbody id="tbl-wifi-scan"><tr><td colspan="4" class="muted">Нажмите «Сканировать эфир»</td></tr></tbody></table>
+                </div>
+                <div class="muted small" style="margin:10px 0 4px">Подключённые Wi-Fi клиенты:</div>
+                <div class="tbl-scroll">
+                  <table class="tbl compact"><thead><tr><th>Клиент</th><th>Сигнал</th><th>Скорость</th><th></th></tr></thead><tbody id="tbl-wifi-clients"><tr><td colspan="4" class="muted">Нет клиентов</td></tr></tbody></table>
+                </div>
+                <pre id="wifi-hostapd-log" class="console" style="min-height:60px;max-height:120px"></pre>
+              </div>
+
+              <div id="wsub-mac" class="wifisub">
+                <label>Режим MAC-фильтра
+                  <select id="cfg-wifi-mac-mode">
+                    <option value="disabled">Выключен</option>
+                    <option value="allow">Белый список (только указанные)</option>
+                    <option value="deny">Чёрный список (заблокировать указанные)</option>
+                  </select>
+                </label>
+                <div class="row gap" style="margin-top:0">
+                  <input id="wifi-mac-in" class="grow" placeholder="AA:BB:CC:DD:EE:FF" />
+                  <button type="button" class="btn sm primary" id="btn-wifi-mac-add">Добавить</button>
+                </div>
+                <div id="wifi-mac-list" class="tile-list"></div>
+              </div>
             </div>
 
             <div id="insp-usb" class="insp-pane">
@@ -702,6 +831,95 @@
         </div>
       </section>
 
+      <!-- TAB: SECURITY / ANTI-HACKING -->
+      <section id="tab-sec" class="tab">
+        <div class="tab-head">
+          <h2 data-i18n="sec_title">Защита от взломов и IPS</h2>
+          <div class="row gap" style="margin-top:0">
+            <button class="btn" id="btn-sec-refresh" data-i18n="refresh">Обновить</button>
+            <button class="btn primary" id="btn-sec-save" data-i18n="save_apply">Сохранить и применить</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sec-score-row">
+            <div>
+              <div class="stat-label" data-i18n="sec_score">Уровень защищённости</div>
+              <div class="stat-val" id="sec-score-val">—%</div>
+            </div>
+            <div class="grow">
+              <div class="bar" style="height:10px"><div id="bar-sec-score" class="bar-fill"></div></div>
+              <div id="sec-counters" class="sec-counters chips"></div>
+            </div>
+          </div>
+          <div id="sec-audit-grid" class="sec-audit-grid"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3 data-i18n="sec_ids_title">Защита от атак и сканирования (IDS / IPS / DDoS)</h3>
+            <label class="switch"><input type="checkbox" id="sec-ids-en" /><span>Включить IPS / защиту от вторжений</span></label>
+            <label class="switch"><input type="checkbox" id="sec-syn-prot" /><span>Защита от SYN-flood (TCP syncookies + лимит)</span></label>
+            <label class="switch"><input type="checkbox" id="sec-portscan" /><span>Блокировка сканирования портов (NULL/XMAS/SYN+FIN/FIN)</span></label>
+            <label class="switch"><input type="checkbox" id="sec-invalid" /><span>Отбрасывать повреждённые пакеты (ct state invalid)</span></label>
+            <label class="switch"><input type="checkbox" id="sec-icmp-stealth" /><span>Скрыть роутер от ping (ICMP echo) на WAN</span></label>
+            <label class="switch"><input type="checkbox" id="sec-rpf" /><span>Строгий Anti-Spoofing (rp_filter=1)</span></label>
+            <label class="switch"><input type="checkbox" id="sec-log" /><span>Логировать заблокированные атаки в dmesg</span></label>
+            <div class="grid-2" style="gap:8px;margin-top:8px;margin-bottom:0">
+              <label>Лимит SYN (пак/сек) <input id="sec-syn-limit" type="number" min="5" max="1000" value="40" /></label>
+              <label>Лимит ICMP (пак/сек) <input id="sec-icmp-limit" type="number" min="1" max="500" value="10" /></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 data-i18n="sec_auth_title">Анти-брутфорс, WAN-доступ и SSH</h3>
+            <label class="switch"><input type="checkbox" id="sec-brute" /><span>Автобан при переборе паролей (WebUI + SSH)</span></label>
+            <label class="switch"><input type="checkbox" id="sec-wan-ssh" /><span>Разрешить SSH (порт 22) со стороны WAN</span></label>
+            <label class="switch"><input type="checkbox" id="sec-wan-webui" /><span>Разрешить веб-панель из приватных подсетей WAN (RFC1918)</span></label>
+            <div class="grid-3" style="gap:8px;margin-bottom:8px">
+              <label>Попыток WebUI <input id="sec-webui-max" type="number" min="1" max="50" value="5" /></label>
+              <label>SSH (нов./мин) <input id="sec-ssh-limit" type="number" min="1" max="60" value="5" /></label>
+              <label>Бан (мин) <input id="sec-ban-min" type="number" min="1" max="10080" value="30" /></label>
+            </div>
+            <label>Белый список (не банить, через запятую) <input id="sec-whitelist" placeholder="192.168.10.0/24, 127.0.0.1" /></label>
+            <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px">
+              <div class="row between" style="margin-bottom:8px">
+                <span class="small"><strong>SSH-сервер</strong> <span id="sec-ssh-badge" class="badge">—</span></span>
+                <button type="button" class="btn sm" id="btn-ssh-toggle">Вкл / Выкл SSH</button>
+              </div>
+              <div class="row gap" style="margin-top:0">
+                <input type="password" id="sec-ssh-pw" class="grow" placeholder="Новый пароль root для SSH (мин. 6 символов)" />
+                <button type="button" class="btn sm primary" id="btn-ssh-pw-save">Задать</button>
+                <button type="button" class="btn sm danger" id="btn-ssh-pw-clear" title="Сбросить пароль root">Без пароля</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="row between" style="margin-bottom:8px">
+              <h3 style="margin:0">Автоблокировки (autoban_v4 + WebUI)</h3>
+              <button type="button" class="btn sm danger" id="btn-sec-clear-auto">Очистить автобан</button>
+            </div>
+            <div id="sec-autoban-list" class="tile-list"></div>
+          </div>
+          <div class="card">
+            <h3 data-i18n="sec_bans_title">Чёрный список IP / подсетей</h3>
+            <div class="row gap" style="margin-top:0">
+              <input id="sec-ban-ip" class="grow" placeholder="203.0.113.5 или 198.51.100.0/24" />
+              <button type="button" class="btn primary" id="btn-sec-ban-add">Заблокировать</button>
+            </div>
+            <div id="sec-blacklist" class="tile-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 data-i18n="sec_log_title">Журнал событий безопасности</h3>
+          <pre id="sec-events-out" class="console"></pre>
+        </div>
+      </section>
+
       <!-- TAB: DIAGNOSTICS & LOGS -->
       <section id="tab-diag" class="tab">
         <div class="tab-head"><h2 data-i18n="diag_title">Утилиты и Диагностика</h2></div>
@@ -729,6 +947,8 @@
                 <select id="log-src">
                   <option value="dmesg">dmesg (ядро)</option>
                   <option value="webui">webui</option>
+                  <option value="security">security (атаки/вход)</option>
+                  <option value="hostapd">hostapd (Wi-Fi)</option>
                   <option value="netapply">netapply</option>
                   <option value="fwapply">fwapply</option>
                   <option value="dnsmasq">dnsmasq</option>

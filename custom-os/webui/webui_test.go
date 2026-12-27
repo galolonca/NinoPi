@@ -212,3 +212,166 @@ func TestAuthAndStaticUI(t *testing.T) {
 		t.Fatalf("expected 400 for bogus diag tool, got %d", rec.Code)
 	}
 }
+
+func TestSecurityBruteforceAndAPI(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := newServer(filepath.Join(dir, "config.json"), filepath.Join(dir, "auth.json"))
+	if err != nil {
+		t.Fatalf("newServer failed: %v", err)
+	}
+
+	// Authenticate from localhost (exempt from brute-force)
+	okBody, _ := json.Marshal(map[string]string{"username": defaultUser, "password": defaultPass})
+	req := httptest.NewRequest("POST", "/api/login", bytes.NewReader(okBody))
+	req.RemoteAddr = "127.0.0.1:50000"
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 login, got %d", rec.Code)
+	}
+	cookie := rec.Result().Cookies()[0]
+
+	// Initial security status
+	req = httptest.NewRequest("GET", "/api/security/status", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"audit_score"`)) {
+		t.Fatalf("expected security status 200, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Set webui_max_attempts to 3
+	sc := defaultSecurityConfig()
+	sc.WebUIMaxAttempts = 3
+	sc.BanDurationMin = 15
+	sc.Whitelist = []string{"127.0.0.1"}
+	scBody, _ := json.Marshal(sc)
+	req = httptest.NewRequest("POST", "/api/security/config", bytes.NewReader(scBody))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving security config, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Reject bad IP in ban API
+	badBan, _ := json.Marshal(map[string]string{"action": "ban", "ip": "999.999.1.1"})
+	req = httptest.NewRequest("POST", "/api/security/ban", bytes.NewReader(badBan))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bad ban ip, got %d", rec.Code)
+	}
+
+	// Ban & unban valid IP
+	goodBan, _ := json.Marshal(map[string]string{"action": "ban", "ip": "198.51.100.7"})
+	req = httptest.NewRequest("POST", "/api/security/ban", bytes.NewReader(goodBan))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("198.51.100.7")) {
+		t.Fatalf("expected 200 banning valid ip, got %d %s", rec.Code, rec.Body.String())
+	}
+	unbanBody, _ := json.Marshal(map[string]string{"action": "unban", "ip": "198.51.100.7"})
+	req = httptest.NewRequest("POST", "/api/security/ban", bytes.NewReader(unbanBody))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 unbanning valid ip, got %d", rec.Code)
+	}
+
+	// Brute-force lockout from 203.0.113.9:12345 after 3 failed attempts
+	badLogin, _ := json.Marshal(map[string]string{"username": defaultUser, "password": "wrong"})
+	for i := 0; i < 3; i++ {
+		req = httptest.NewRequest("POST", "/api/login", bytes.NewReader(badLogin))
+		req.RemoteAddr = "203.0.113.9:12345"
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i+1, rec.Code)
+		}
+	}
+	// 4th attempt must be HTTP 429 even with valid password
+	req = httptest.NewRequest("POST", "/api/login", bytes.NewReader(okBody))
+	req.RemoteAddr = "203.0.113.9:12345"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after lockout, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unban restores login
+	unbanAttacker, _ := json.Marshal(map[string]string{"action": "unban", "ip": "203.0.113.9"})
+	req = httptest.NewRequest("POST", "/api/security/ban", bytes.NewReader(unbanAttacker))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 unbanning attacker, got %d", rec.Code)
+	}
+	req = httptest.NewRequest("POST", "/api/login", bytes.NewReader(okBody))
+	req.RemoteAddr = "203.0.113.9:12345"
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after unban, got %d", rec.Code)
+	}
+}
+
+func TestWiFiConfigValidation(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := newServer(filepath.Join(dir, "config.json"), filepath.Join(dir, "auth.json"))
+	if err != nil {
+		t.Fatalf("newServer failed: %v", err)
+	}
+	okBody, _ := json.Marshal(map[string]string{"username": defaultUser, "password": defaultPass})
+	req := httptest.NewRequest("POST", "/api/login", bytes.NewReader(okBody))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	cookie := rec.Result().Cookies()[0]
+
+	badCases := []map[string]any{
+		{"wifi_band": "6g"},
+		{"wifi_security": "wep"},
+		{"wifi_mac_list": []string{"NOT-A-MAC"}},
+		{"wifi_enabled": true, "wifi_security": "wpa3", "wifi_pass": "short"},
+	}
+	for _, bc := range badCases {
+		b, _ := json.Marshal(bc)
+		req = httptest.NewRequest("POST", "/api/config", bytes.NewReader(b))
+		req.AddCookie(cookie)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %v, got %d %s", bc, rec.Code, rec.Body.String())
+		}
+	}
+
+	good := map[string]any{
+		"hostname":      "r28s-router",
+		"wifi_enabled":  true,
+		"wifi_if":       "wlan0",
+		"wifi_ssid":     "NanoPi-5G",
+		"wifi_pass":     "StrongPass123",
+		"wifi_band":     "5g",
+		"wifi_standard": "ax",
+		"wifi_channel":  36,
+		"wifi_width":    80,
+		"wifi_country":  "ru",
+		"wifi_txpower":  20,
+		"wifi_security": "wpa3",
+		"wifi_pmf":      "required",
+		"wifi_mac_mode": "allow",
+		"wifi_mac_list": []string{"aa:bb:cc:dd:ee:ff"},
+	}
+	b, _ := json.Marshal(good)
+	req = httptest.NewRequest("POST", "/api/config", bytes.NewReader(b))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid 5GHz WPA3 config, got %d %s", rec.Code, rec.Body.String())
+	}
+}

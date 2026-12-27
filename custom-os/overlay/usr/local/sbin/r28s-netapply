@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apply R28S-OS networking configuration from /etc/r28s/config.json
+# Apply R28S-OS networking and fine-grained Wi-Fi AP configuration from /etc/r28s/config.json
 set -euo pipefail
 
 CFG="/etc/r28s/config.json"
@@ -18,11 +18,36 @@ LAN_IP="$(jq -r '.lan_ip // "192.168.10.1"' "${CFG}")"
 LAN_CIDR="$(jq -r '.lan_cidr // 24' "${CFG}")"
 DHCP_START="$(jq -r '.dhcp_start // "192.168.10.100"' "${CFG}")"
 DHCP_END="$(jq -r '.dhcp_end // "192.168.10.240"' "${CFG}")"
+
+# Fine-grained Wi-Fi parameters
 WIFI_EN="$(jq -r '.wifi_enabled // false' "${CFG}")"
 WIFI_IF="$(jq -r '.wifi_if // "wlan0"' "${CFG}")"
 WIFI_SSID="$(jq -r '.wifi_ssid // "R28S-Router"' "${CFG}")"
 WIFI_PASS="$(jq -r '.wifi_pass // "r28s123456"' "${CFG}")"
+WIFI_BAND="$(jq -r '.wifi_band // "2.4g"' "${CFG}")"
+WIFI_STD="$(jq -r '.wifi_standard // "n"' "${CFG}")"
 WIFI_CH="$(jq -r '.wifi_channel // 6' "${CFG}")"
+WIFI_WIDTH="$(jq -r '.wifi_width // 20' "${CFG}")"
+WIFI_COUNTRY="$(jq -r '.wifi_country // "RU"' "${CFG}" | tr '[:lower:]' '[:upper:]')"
+WIFI_TXPOWER="$(jq -r '.wifi_txpower // 0' "${CFG}")"
+WIFI_SEC="$(jq -r '.wifi_security // "wpa2"' "${CFG}")"
+WIFI_PMF="$(jq -r '.wifi_pmf // "optional"' "${CFG}")"
+WIFI_HIDDEN="$(jq -r '.wifi_hidden // false' "${CFG}")"
+WIFI_ISOLATE="$(jq -r '.wifi_isolate // false' "${CFG}")"
+WIFI_MAX_STA="$(jq -r '.wifi_max_sta // 32' "${CFG}")"
+WIFI_BEACON="$(jq -r '.wifi_beacon_int // 100' "${CFG}")"
+WIFI_DTIM="$(jq -r '.wifi_dtim // 2' "${CFG}")"
+WIFI_WMM="$(jq -r 'if .wifi_wmm == false then "false" else "true" end' "${CFG}")"
+WIFI_SHORT_GI="$(jq -r 'if .wifi_short_gi == false then "false" else "true" end' "${CFG}")"
+WIFI_MAC_MODE="$(jq -r '.wifi_mac_mode // "disabled"' "${CFG}")"
+
+case "${WIFI_CH}" in ''|*[!0-9]*) WIFI_CH=6 ;; esac
+case "${WIFI_WIDTH}" in 20|40|80|160) ;; *) WIFI_WIDTH=20 ;; esac
+case "${WIFI_TXPOWER}" in ''|*[!0-9]*) WIFI_TXPOWER=0 ;; esac
+case "${WIFI_MAX_STA}" in ''|*[!0-9]*) WIFI_MAX_STA=32 ;; esac
+case "${WIFI_BEACON}" in ''|*[!0-9]*) WIFI_BEACON=100 ;; esac
+case "${WIFI_DTIM}" in ''|*[!0-9]*) WIFI_DTIM=2 ;; esac
+[[ "${WIFI_COUNTRY}" =~ ^[A-Z0-9]{2}$ ]] || WIFI_COUNTRY="RU"
 
 # Validate interfaces / IPv4 fields strictly
 ip link show lo >/dev/null 2>&1 && ip link set lo up || true
@@ -46,23 +71,191 @@ ip addr flush dev br-lan 2>/dev/null || true
 ip addr add "${LAN_IP}/${LAN_CIDR}" dev br-lan
 
 # Optional Wi-Fi AP (hostapd) attached to br-lan
+mkdir -p /var/log/r28s /etc/hostapd
 if [ -f /run/hostapd-r28s.pid ]; then
     kill "$(cat /run/hostapd-r28s.pid)" 2>/dev/null || true
     rm -f /run/hostapd-r28s.pid
 fi
+pkill -f "hostapd.*r28s.conf" 2>/dev/null || true
+
 if [ "${WIFI_EN}" = "true" ] && ip link show "${WIFI_IF}" >/dev/null 2>&1; then
-    mkdir -p /etc/hostapd
+    command -v iw >/dev/null 2>&1 && iw reg set "${WIFI_COUNTRY}" 2>/dev/null || true
+
     HW_MODE="g"
-    if [ "${WIFI_CH}" -gt 14 ] 2>/dev/null; then
+    if [ "${WIFI_BAND}" = "5g" ] || [ "${WIFI_CH}" -gt 14 ]; then
         HW_MODE="a"
+        WIFI_BAND="5g"
     fi
-    cat > /etc/hostapd/r28s.conf <<EOF
+
+    # Compute HT40 direction & VHT/HE center frequency index
+    HT_CAPAB=""
+    if [ "${WIFI_STD}" != "legacy" ]; then
+        if [ "${WIFI_WIDTH}" -ge 40 ] && [ "${WIFI_CH}" -gt 0 ]; then
+            if [ "${HW_MODE}" = "g" ]; then
+                if [ "${WIFI_CH}" -le 7 ]; then
+                    HT_CAPAB="[HT40+]"
+                else
+                    HT_CAPAB="[HT40-]"
+                fi
+            else
+                case "${WIFI_CH}" in
+                    36|44|52|60|100|108|116|124|132|140|149|157) HT_CAPAB="[HT40+]" ;;
+                    40|48|56|64|104|112|120|128|136|144|153|161) HT_CAPAB="[HT40-]" ;;
+                esac
+            fi
+        fi
+        if [ "${WIFI_SHORT_GI}" = "true" ]; then
+            HT_CAPAB="${HT_CAPAB}[SHORT-GI-20]"
+            [ "${WIFI_WIDTH}" -ge 40 ] && HT_CAPAB="${HT_CAPAB}[SHORT-GI-40]"
+        fi
+    fi
+
+    VHT_CHW=0
+    SEG0_IDX=0
+    if [ "${HW_MODE}" = "a" ] && [ "${WIFI_CH}" -gt 0 ]; then
+        if [ "${WIFI_WIDTH}" -eq 160 ]; then
+            if [ "${WIFI_CH}" -ge 36 ] && [ "${WIFI_CH}" -le 64 ]; then
+                VHT_CHW=2; SEG0_IDX=50
+            elif [ "${WIFI_CH}" -ge 100 ] && [ "${WIFI_CH}" -le 128 ]; then
+                VHT_CHW=2; SEG0_IDX=114
+            else
+                WIFI_WIDTH=80
+            fi
+        fi
+        if [ "${WIFI_WIDTH}" -eq 80 ]; then
+            VHT_CHW=1
+            if   [ "${WIFI_CH}" -ge 36 ]  && [ "${WIFI_CH}" -le 48 ];  then SEG0_IDX=42
+            elif [ "${WIFI_CH}" -ge 52 ]  && [ "${WIFI_CH}" -le 64 ];  then SEG0_IDX=58
+            elif [ "${WIFI_CH}" -ge 100 ] && [ "${WIFI_CH}" -le 112 ]; then SEG0_IDX=106
+            elif [ "${WIFI_CH}" -ge 116 ] && [ "${WIFI_CH}" -le 128 ]; then SEG0_IDX=122
+            elif [ "${WIFI_CH}" -ge 132 ] && [ "${WIFI_CH}" -le 144 ]; then SEG0_IDX=138
+            elif [ "${WIFI_CH}" -ge 149 ] && [ "${WIFI_CH}" -le 161 ]; then SEG0_IDX=155
+            else VHT_CHW=0; SEG0_IDX=0
+            fi
+        fi
+    fi
+
+    PMF_VAL=0
+    case "${WIFI_PMF}" in
+        disabled) PMF_VAL=0 ;;
+        optional) PMF_VAL=1 ;;
+        required) PMF_VAL=2 ;;
+    esac
+    if [ "${WIFI_STD}" = "ax" ] && [ "${PMF_VAL}" -lt 1 ] && [ "${WIFI_SEC}" != "open" ]; then
+        PMF_VAL=1
+    fi
+
+    # Write MAC ACL files cleanly
+    MAC_FILE_LINES=""
+    write_mac_list() {
+        local dst="$1" mac
+        : > "${dst}"
+        while IFS= read -r mac; do
+            mac="${mac//[[:space:]]/}"
+            if [[ "${mac}" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]; then
+                printf '%s\n' "${mac,,}" >> "${dst}"
+            fi
+        done < <(jq -r '.wifi_mac_list[]?' "${CFG}" 2>/dev/null || true)
+    }
+    case "${WIFI_MAC_MODE}" in
+        allow)
+            write_mac_list /etc/hostapd/r28s.accept
+            MAC_FILE_LINES="macaddr_acl=1
+accept_mac_file=/etc/hostapd/r28s.accept"
+            ;;
+        deny)
+            write_mac_list /etc/hostapd/r28s.deny
+            MAC_FILE_LINES="macaddr_acl=0
+deny_mac_file=/etc/hostapd/r28s.deny"
+            ;;
+        *)
+            MAC_FILE_LINES="macaddr_acl=0"
+            ;;
+    esac
+
+    {
+        echo "interface=${WIFI_IF}"
+        echo "bridge=br-lan"
+        echo "driver=nl80211"
+        echo "ssid=${WIFI_SSID}"
+        echo "country_code=${WIFI_COUNTRY}"
+        echo "ieee80211d=1"
+        [ "${HW_MODE}" = "a" ] && echo "ieee80211h=1"
+        echo "hw_mode=${HW_MODE}"
+        echo "channel=${WIFI_CH}"
+        echo "beacon_int=${WIFI_BEACON}"
+        echo "dtim_period=${WIFI_DTIM}"
+        echo "max_num_sta=${WIFI_MAX_STA}"
+        echo "wps_state=0"
+        echo "auth_algs=1"
+        [ "${WIFI_WMM}" = "true" ] && echo "wmm_enabled=1" || echo "wmm_enabled=0"
+        [ "${WIFI_HIDDEN}" = "true" ] && echo "ignore_broadcast_ssid=1" || echo "ignore_broadcast_ssid=0"
+        [ "${WIFI_ISOLATE}" = "true" ] && echo "ap_isolate=1" || echo "ap_isolate=0"
+        printf '%s\n' "${MAC_FILE_LINES}"
+
+        if [ "${WIFI_STD}" != "legacy" ]; then
+            echo "ieee80211n=1"
+            [ -n "${HT_CAPAB}" ] && echo "ht_capab=${HT_CAPAB}"
+        fi
+        if [ "${HW_MODE}" = "a" ] && { [ "${WIFI_STD}" = "ac" ] || [ "${WIFI_STD}" = "ax" ]; }; then
+            echo "ieee80211ac=1"
+            if [ "${VHT_CHW}" -gt 0 ] && [ "${SEG0_IDX}" -gt 0 ]; then
+                echo "vht_oper_chwidth=${VHT_CHW}"
+                echo "vht_oper_centr_freq_seg0_idx=${SEG0_IDX}"
+            fi
+        fi
+        if [ "${WIFI_STD}" = "ax" ]; then
+            echo "ieee80211ax=1"
+            if [ "${HW_MODE}" = "a" ] && [ "${VHT_CHW}" -gt 0 ] && [ "${SEG0_IDX}" -gt 0 ]; then
+                echo "he_oper_chwidth=${VHT_CHW}"
+                echo "he_oper_centr_freq_seg0_idx=${SEG0_IDX}"
+            fi
+        fi
+
+        case "${WIFI_SEC}" in
+            open)
+                echo "wpa=0"
+                ;;
+            wpa2_wpa3)
+                echo "wpa=2"
+                echo "wpa_passphrase=${WIFI_PASS}"
+                echo "wpa_key_mgmt=WPA-PSK SAE"
+                echo "rsn_pairwise=CCMP"
+                echo "sae_pwe=2"
+                [ "${PMF_VAL}" -lt 1 ] && PMF_VAL=1
+                echo "ieee80211w=${PMF_VAL}"
+                ;;
+            wpa3)
+                echo "wpa=2"
+                echo "wpa_passphrase=${WIFI_PASS}"
+                echo "wpa_key_mgmt=SAE"
+                echo "rsn_pairwise=CCMP"
+                echo "sae_pwe=2"
+                echo "ieee80211w=2"
+                ;;
+            *)
+                echo "wpa=2"
+                echo "wpa_passphrase=${WIFI_PASS}"
+                echo "wpa_key_mgmt=WPA-PSK"
+                echo "rsn_pairwise=CCMP"
+                echo "ieee80211w=${PMF_VAL}"
+                ;;
+        esac
+    } > /etc/hostapd/r28s.conf
+
+    chmod 0600 /etc/hostapd/r28s.conf
+    if ! hostapd -B -P /run/hostapd-r28s.pid -f /var/log/r28s/hostapd.log /etc/hostapd/r28s.conf 2>>/var/log/r28s/hostapd.log; then
+        echo "[$(date -u +%FT%TZ)] WARN: hostapd failed with requested config, retrying safe 20MHz 802.11n WPA2 fallback" >> /var/log/r28s/hostapd.log
+        SAFE_CH=6
+        [ "${HW_MODE}" = "a" ] && SAFE_CH=36
+        cat > /etc/hostapd/r28s.conf <<EOF
 interface=${WIFI_IF}
 bridge=br-lan
 driver=nl80211
 ssid=${WIFI_SSID}
+country_code=${WIFI_COUNTRY}
 hw_mode=${HW_MODE}
-channel=${WIFI_CH}
+channel=${SAFE_CH}
 wmm_enabled=1
 ieee80211n=1
 auth_algs=1
@@ -70,9 +263,18 @@ wpa=2
 wpa_passphrase=${WIFI_PASS}
 wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
-country_code=US
 EOF
-    hostapd -B -P /run/hostapd-r28s.pid /etc/hostapd/r28s.conf 2>/dev/null || true
+        chmod 0600 /etc/hostapd/r28s.conf
+        hostapd -B -P /run/hostapd-r28s.pid -f /var/log/r28s/hostapd.log /etc/hostapd/r28s.conf 2>>/var/log/r28s/hostapd.log || true
+    fi
+
+    if command -v iw >/dev/null 2>&1; then
+        if [ "${WIFI_TXPOWER}" -gt 0 ]; then
+            iw dev "${WIFI_IF}" set txpower fixed "$((WIFI_TXPOWER * 100))" 2>/dev/null || true
+        else
+            iw dev "${WIFI_IF}" set txpower auto 2>/dev/null || true
+        fi
+    fi
 fi
 
 # Stop previous WAN clients

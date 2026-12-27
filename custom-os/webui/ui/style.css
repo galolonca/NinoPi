@@ -307,6 +307,42 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 .usb-row-click { cursor: pointer; }
 .usb-row-click:hover td { background: rgba(79, 140, 255, 0.08); }
 
+/* Wi-Fi fine-grained inspector */
+.wifi-sub-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.wifi-sub-btn {
+  background: #151822;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 9px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+}
+.wifi-sub-btn.active { background: rgba(79, 140, 255, 0.18); color: #fff; border-color: var(--primary); }
+.wifisub { display: none; }
+.wifisub.active { display: block; }
+.pass-wrap { display: flex; align-items: center; gap: 6px; }
+
+/* Security & IPS tab */
+.sec-score-row { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin-bottom: 12px; }
+.sec-counters { margin-top: 8px; }
+.sec-audit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.sec-audit-item {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #12151d;
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.sec-audit-item.ok { border-color: rgba(46, 194, 126, 0.45); color: #8ff0c2; }
+.sec-audit-item.warn { border-color: rgba(245, 166, 35, 0.45); color: #ffd180; }
+.sec-audit-item.bad { border-color: rgba(224, 93, 111, 0.55); color: #ff9aa8; }
+
 .more-wrap { position: relative; display: inline-block; }
 .more-menu {
   position: absolute;
