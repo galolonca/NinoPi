@@ -181,7 +181,7 @@ chroot "${MNT}" /sbin/apk add --no-cache \
     docker docker-cli containerd runc android-tools squashfs-tools fuse3 zram-init \
     util-linux e2fsprogs e2fsprogs-extra dosfstools exfatprogs parted sfdisk lsblk gptfdisk \
     usbutils usb-modeswitch i2c-tools pciutils \
-    htop iftop iotop iptraf-ng tcpdump mtr iperf3 nmap fping arping whois bind-tools \
+    htop iftop iotop iptraf-ng tcpdump mtr iperf3 nmap fping whois bind-tools \
     curl wget jq socat tmux mc vim nano rsync vnstat avahi lldpd inadyn \
     linux-firmware-rtl_nic linux-firmware-rtw88 linux-firmware-mediatek
 
