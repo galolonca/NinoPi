@@ -26,11 +26,17 @@ if [ -r /sys/block/zram0/mm_stat ]; then
     ZRAM_USED_MB="$(( ZRAM_ORIG / 1024 / 1024 ))"
 fi
 
-# SoC temperature (mC)
+# SoC temperature (mC): scan thermal zones and hwmon sensors (mainline RK3528 may lack TSADC)
 TEMP_MC=0
-if [ -r /sys/class/thermal/thermal_zone0/temp ]; then
-    TEMP_MC="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0)"
-fi
+for tf in /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input; do
+    [ -r "${tf}" ] || continue
+    tv="$(tr -d ' \t\r\n' < "${tf}" 2>/dev/null || echo 0)"
+    case "${tv}" in ''|*[!0-9]*) continue ;; esac
+    if [ "${tv}" -gt 0 ]; then
+        TEMP_MC="${tv}"
+        break
+    fi
+done
 
 # Root disk (KiB -> MiB)
 DISK_LINE="$(df -Pk / | awk 'NR==2 {print $2, $3, $4}')"

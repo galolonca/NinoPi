@@ -1,0 +1,3 @@
+# Auto-load onboard NanoPi R28S AIC8800D80 SDIO Wi-Fi 6 driver
+aic8800_bsp
+aic8800_fdrv

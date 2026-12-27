@@ -68,6 +68,10 @@ assert_sym 'CONFIG_USB_DEFAULT_PERSIST=y'
 assert_sym 'CONFIG_USB_HID=y'
 assert_sym 'CONFIG_SYN_COOKIES=y'
 assert_sym 'CONFIG_NF_LOG_SYSLOG=y'
+assert_sym 'CONFIG_MMC_DW_ROCKCHIP=y'
+assert_sym 'CONFIG_MMC_PWRSEQ_SIMPLE=y'
+assert_sym 'CONFIG_CFG80211=m'
+assert_sym 'CONFIG_RFKILL=m'
 assert_off 'CONFIG_USB_OTG_DISABLE_EXTERNAL_HUB'
 assert_off 'CONFIG_DRM'
 assert_off 'CONFIG_SOUND'
@@ -139,32 +143,64 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Best-effort out-of-tree module 2: AIC8800D80 SDIO Wi-Fi 6 driver + firmware
+# Out-of-tree module 2: AIC8800D80 SDIO Wi-Fi 6 driver + firmware (radxa-pkg)
 # ---------------------------------------------------------------------------
 if [ "${BUILD_AIC8800}" = "1" ]; then
-    log "Attempting out-of-tree AIC8800 SDIO Wi-Fi 6 build against Linux ${ACTUAL_KREL} ..."
+    AIC8800_REF="5.0+git20260123.5f7be68d-12"
+    log "Building out-of-tree AIC8800 SDIO Wi-Fi 6 (${AIC8800_REF}) against Linux ${ACTUAL_KREL} ..."
     AIC_DIR="${COS_SRC_DIR}/aic8800"
     rm -rf "${AIC_DIR}"
-    if git clone --depth 1 https://github.com/radxa-pkg/aic8800.git "${AIC_DIR}" 2>&1; then
-        AIC_SDIO_SRC="${AIC_DIR}/src/SDIO/driver_fw/driver/aic8800"
-        AIC_FW_SRC="${AIC_DIR}/src/SDIO/driver_fw/fw"
-        if [ -d "${AIC_SDIO_SRC}" ] \
-            && make -C "${K_SRC}" M="${AIC_SDIO_SRC}" ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" \
-                CONFIG_PLATFORM_ROCKCHIP=y CONFIG_AIC_LOADFW_SUPPORT=y -j"${JOBS}" modules 2>&1; then
-            mkdir -p "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra/aic8800"
-            find "${AIC_SDIO_SRC}" -name '*.ko' -exec cp -f {} "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra/aic8800/" \;
-            if [ -d "${AIC_FW_SRC}" ]; then
-                cp -rf "${AIC_FW_SRC}/." "${K_ART}/firmware/"
-            fi
-            echo "aic8800-sdio: BUILT" >> "${OOT_LOG}"
-        else
-            warn "aic8800 SDIO module build failed against ${ACTUAL_KREL} (non-fatal; Ethernet + USB Wi-Fi remain available)"
-            echo "aic8800-sdio: FAILED" >> "${OOT_LOG}"
+    git clone --depth 1 --branch "${AIC8800_REF}" https://github.com/radxa-pkg/aic8800.git "${AIC_DIR}" 2>&1 \
+        || die "Failed to clone radxa-pkg/aic8800 (${AIC8800_REF})"
+
+    # Apply Debian quilt compatibility patches (Linux 6.1-6.19+, firmware path, fallthrough, etc.)
+    [ -f "${AIC_DIR}/debian/patches/series" ] || die "Missing debian/patches/series in aic8800 repo"
+    while IFS= read -r p; do
+        p="${p%%#*}"
+        p="$(printf '%s' "${p}" | xargs)"
+        [ -n "${p}" ] || continue
+        log "Applying aic8800 patch: ${p}"
+        patch -d "${AIC_DIR}" -N -p1 --batch -f < "${AIC_DIR}/debian/patches/${p}" \
+            || die "Failed to apply aic8800 patch: ${p}"
+    done < "${AIC_DIR}/debian/patches/series"
+
+    AIC_SDIO_SRC="${AIC_DIR}/src/SDIO/driver_fw/driver/aic8800"
+    AIC_FW_SRC="${AIC_DIR}/src/SDIO/driver_fw/fw"
+    [ -d "${AIC_SDIO_SRC}" ] || die "Missing SDIO driver source dir: ${AIC_SDIO_SRC}"
+
+    # Mainline Linux uses mmc-pwrseq-simple; keep CONFIG_PLATFORM_ROCKCHIP=n (Makefile default)
+    # and CONFIG_PLATFORM_UBUNTU=y so vendor-only <linux/rfkill-wlan.h> is not included.
+    make -C "${K_SRC}" M="${AIC_SDIO_SRC}" \
+        ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" \
+        -j"${JOBS}" modules 2>&1 \
+        || die "aic8800 SDIO module build failed against ${ACTUAL_KREL}"
+
+    for ko in \
+        "${AIC_SDIO_SRC}/aic8800_bsp/aic8800_bsp.ko" \
+        "${AIC_SDIO_SRC}/aic8800_fdrv/aic8800_fdrv.ko" \
+        "${AIC_SDIO_SRC}/aic8800_btlpm/aic8800_btlpm.ko"; do
+        [ -s "${ko}" ] || die "Expected AIC8800 module missing or empty: ${ko}"
+    done
+
+    mkdir -p "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra/aic8800"
+    cp -f \
+        "${AIC_SDIO_SRC}/aic8800_bsp/aic8800_bsp.ko" \
+        "${AIC_SDIO_SRC}/aic8800_fdrv/aic8800_fdrv.ko" \
+        "${AIC_SDIO_SRC}/aic8800_btlpm/aic8800_btlpm.ko" \
+        "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra/aic8800/"
+
+    # Match fix-sdio-firmware-path.patch + fix-sdio-per-chip-firmware-path.patch:
+    # /lib/firmware/aic8800_fw/SDIO/<chip>/
+    mkdir -p "${K_ART}/firmware/aic8800_fw/SDIO"
+    for fwdir in aic8800 aic8800D80 aic8800D80N aic8800D80X2 aic8800DC; do
+        if [ -d "${AIC_FW_SRC}/${fwdir}" ]; then
+            cp -a "${AIC_FW_SRC}/${fwdir}" "${K_ART}/firmware/aic8800_fw/SDIO/"
         fi
-    else
-        warn "aic8800 repo clone failed (non-fatal)"
-        echo "aic8800-sdio: CLONE_FAILED" >> "${OOT_LOG}"
-    fi
+    done
+    [ -s "${K_ART}/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin" ] \
+        || die "Missing AIC8800D80 firmware blob after copy"
+
+    echo "aic8800-sdio: BUILT (${AIC8800_REF})" >> "${OOT_LOG}"
 else
     echo "aic8800-sdio: SKIPPED" >> "${OOT_LOG}"
 fi

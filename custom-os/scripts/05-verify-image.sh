@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only 10-point verification of the produced R28S-OS disk image.
+# Read-only 11-point verification of the produced R28S-OS disk image.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
@@ -38,9 +38,9 @@ for i in range(2):
 read -r P1_START P1_SIZE < <(printf '%s\n' "${PART_INFO}" | sed -n '1p')
 read -r P2_START P2_SIZE < <(printf '%s\n' "${PART_INFO}" | sed -n '2p')
 if [ "${P1_START}" -ge 32768 ]; then
-    ok "1/10 Partition layout valid (p1 start=${P1_START} >= 32768, p2 start=${P2_START})"
+    ok "1/11 Partition layout valid (p1 start=${P1_START} >= 32768, p2 start=${P2_START})"
 else
-    bad "1/10 Partition p1 overlaps U-Boot area (start=${P1_START})"
+    bad "1/11 Partition p1 overlaps U-Boot area (start=${P1_START})"
 fi
 
 # 2. U-Boot @ 32 KiB magic & byte-exact match
@@ -48,12 +48,12 @@ MAGIC="$(dd if="${IMG}" bs=1 skip=32768 count=4 status=none | tr -cd 'A-Z')"
 if [ -s "${UB_BIN}" ]; then
     USIZE="$(stat -c '%s' "${UB_BIN}")"
     if [ "${MAGIC}" = "RKNS" ] && dd if="${IMG}" bs=1 skip=32768 count="${USIZE}" status=none | cmp -s - "${UB_BIN}"; then
-        ok "2/10 U-Boot @32 KiB matches artifact (${USIZE} B, magic=${MAGIC})"
+        ok "2/11 U-Boot @32 KiB matches artifact (${USIZE} B, magic=${MAGIC})"
     else
-        bad "2/10 U-Boot @32 KiB mismatch (magic=${MAGIC})"
+        bad "2/11 U-Boot @32 KiB mismatch (magic=${MAGIC})"
     fi
 else
-    bad "2/10 U-Boot artifact missing for comparison"
+    bad "2/11 U-Boot artifact missing for comparison"
 fi
 
 mount -o "ro,loop,offset=$(( P2_START * 512 )),sizelimit=$(( P2_SIZE * 512 ))" "${IMG}" "${MNT}"
@@ -61,11 +61,11 @@ mount -o "ro,loop,offset=$(( P1_START * 512 )),sizelimit=$(( P1_SIZE * 512 ))" "
 
 # 3. Kernel Image ARM64 magic ("ARMd" at offset 56)
 KM="$(dd if="${MNT}/boot/Image" bs=1 skip=56 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
-[ "${KM}" = "41524d64" ] && ok "3/10 Kernel Image ARMd magic OK" || bad "3/10 Kernel Image magic=${KM}"
+[ "${KM}" = "41524d64" ] && ok "3/11 Kernel Image ARMd magic OK" || bad "3/11 Kernel Image magic=${KM}"
 
 # 4. R28S DTB FDT magic (d00dfeed)
 DM="$(dd if="${MNT}/boot/dtbs/rockchip/rk3528-nanopi-r28s.dtb" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
-[ "${DM}" = "d00dfeed" ] && ok "4/10 DTB rk3528-nanopi-r28s.dtb FDT magic OK" || bad "4/10 DTB magic=${DM}"
+[ "${DM}" = "d00dfeed" ] && ok "4/11 DTB rk3528-nanopi-r28s.dtb FDT magic OK" || bad "4/11 DTB magic=${DM}"
 
 # 5. boot.scr/uInit/initrd.img magic + extlinux.conf LABEL=R28SROOT check
 SM="$(dd if="${MNT}/boot/boot.scr" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
@@ -74,9 +74,9 @@ IM="$(dd if="${MNT}/boot/initrd.img" bs=1 count=2 status=none 2>/dev/null | od -
 if [ "${SM}" = "27051956" ] && [ "${UM}" = "27051956" ] && [ "${IM}" = "1f8b" ] \
     && grep -q 'INITRD /initrd.img' "${MNT}/boot/extlinux/extlinux.conf" 2>/dev/null \
     && grep -q 'root=LABEL=R28SROOT' "${MNT}/boot/extlinux/extlinux.conf" 2>/dev/null; then
-    ok "5/10 boot.scr/uInit/initrd.img/extlinux.conf valid (LABEL=R28SROOT)"
+    ok "5/11 boot.scr/uInit/initrd.img/extlinux.conf valid (LABEL=R28SROOT)"
 else
-    bad "5/10 Boot metadata mismatch (boot.scr=${SM}, uInit=${UM}, initrd=${IM})"
+    bad "5/11 Boot metadata mismatch (boot.scr=${SM}, uInit=${UM}, initrd=${IM})"
 fi
 
 # 6. Lean kernel config assertions (initrd/reset-gpio/binder/zram/nftables ON; DRM/SOUND/MEDIA OFF)
@@ -91,16 +91,16 @@ if [ -s "${K_CFG}" ] \
     && grep -q '^CONFIG_NF_LOG_SYSLOG=y$' "${K_CFG}" \
     && grep -q '^CONFIG_USB_DWC3_HOST=y$' "${K_CFG}" \
     && ! grep -qE '^CONFIG_(DRM|SOUND|MEDIA_SUPPORT)=[ym]$' "${K_CFG}"; then
-    ok "6/10 Kernel config verified (initrd/reset-gpio/binderfs/zram/nftables ON; DRM/SOUND/MEDIA OFF)"
+    ok "6/11 Kernel config verified (initrd/reset-gpio/binderfs/zram/nftables ON; DRM/SOUND/MEDIA OFF)"
 else
-    bad "6/10 Kernel config check failed"
+    bad "6/11 Kernel config check failed"
 fi
 
 # 7. r28s-webui binary present & AArch64 ELF
 if [ -x "${MNT}/usr/local/bin/r28s-webui" ] && file "${MNT}/usr/local/bin/r28s-webui" | grep -q 'ARM aarch64'; then
-    ok "7/10 r28s-webui ARM64 binary present and executable"
+    ok "7/11 r28s-webui ARM64 binary present and executable"
 else
-    bad "7/10 r28s-webui missing or wrong arch"
+    bad "7/11 r28s-webui missing or wrong arch"
 fi
 
 # 8. Key Alpine router/container binaries present
@@ -115,7 +115,7 @@ for b in nft dnsmasq docker adb sing-box wg jq hostapd iw lsusb; do
     done
     [ "${found}" -eq 1 ] || MISSING_BINS="${MISSING_BINS} ${b}"
 done
-[ -z "${MISSING_BINS}" ] && ok "8/10 Key router/VPN/Android binaries present" || bad "8/10 Missing binaries:${MISSING_BINS}"
+[ -z "${MISSING_BINS}" ] && ok "8/11 Key router/VPN/Android binaries present" || bad "8/11 Missing binaries:${MISSING_BINS}"
 
 # 9. OpenRC runlevel links, /etc/network/interfaces, autologin & libbrotlienc
 MISSING_RC=""
@@ -123,7 +123,7 @@ for l in etc/network/interfaces usr/local/sbin/r28s-autologin usr/lib/libbrotlie
     [ -e "${MNT}/${l}" ] || MISSING_RC="${MISSING_RC} ${l}"
 done
 [ -x "${MNT}/usr/local/sbin/r28s-autologin" ] || MISSING_RC="${MISSING_RC} r28s-autologin-not-exec"
-[ -z "${MISSING_RC}" ] && ok "9/10 OpenRC runlevels, autologin, and libbrotlienc OK" || bad "9/10 Missing runlevel links/files:${MISSING_RC}"
+[ -z "${MISSING_RC}" ] && ok "9/11 OpenRC runlevels, autologin, and libbrotlienc OK" || bad "9/11 Missing runlevel links/files:${MISSING_RC}"
 
 # 10. Overlay scripts are pure LF and executable
 BAD_SCRIPTS=""
@@ -135,7 +135,21 @@ for f in "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*; do
         BAD_SCRIPTS="${BAD_SCRIPTS} crlf:$(basename "${f}")"
     fi
 done
-[ -z "${BAD_SCRIPTS}" ] && ok "10/10 Overlay scripts LF-only and executable" || bad "10/10 Script issues:${BAD_SCRIPTS}"
+[ -z "${BAD_SCRIPTS}" ] && ok "10/11 Overlay scripts LF-only and executable" || bad "10/11 Script issues:${BAD_SCRIPTS}"
+
+# 11. AIC8800D80 SDIO Wi-Fi 6 modules, modules.dep, firmware & /etc/modules autoload
+if grep -q '^aic8800-sdio: SKIPPED' "${MNT}/etc/r28s/oot-modules.txt" 2>/dev/null; then
+    ok "11/11 AIC8800 SDIO check skipped (aic8800-sdio: SKIPPED)"
+else
+    AIC_ERR=""
+    grep -q '^aic8800-sdio: BUILT' "${MNT}/etc/r28s/oot-modules.txt" 2>/dev/null || AIC_ERR="${AIC_ERR} not-built"
+    ls "${MNT}"/lib/modules/*/extra/aic8800/aic8800_bsp.ko >/dev/null 2>&1 || AIC_ERR="${AIC_ERR} missing-bsp-ko"
+    ls "${MNT}"/lib/modules/*/extra/aic8800/aic8800_fdrv.ko >/dev/null 2>&1 || AIC_ERR="${AIC_ERR} missing-fdrv-ko"
+    grep -q 'aic8800_fdrv\.ko' "${MNT}"/lib/modules/*/modules.dep 2>/dev/null || AIC_ERR="${AIC_ERR} missing-modules-dep"
+    [ -s "${MNT}/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin" ] || AIC_ERR="${AIC_ERR} missing-d80-fw"
+    grep -qx 'aic8800_fdrv' "${MNT}/etc/modules" 2>/dev/null || AIC_ERR="${AIC_ERR} missing-etc-modules"
+    [ -z "${AIC_ERR}" ] && ok "11/11 AIC8800D80 SDIO modules, modules.dep, firmware, and /etc/modules OK" || bad "11/11 AIC8800 SDIO issues:${AIC_ERR}"
+fi
 
 echo "=== Summary: ${PASS} PASS, ${FAIL} FAIL ==="
 [ "${FAIL}" -eq 0 ]

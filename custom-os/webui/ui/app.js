@@ -236,7 +236,7 @@ function renderBoardVisual() {
   };
   setLed("svg-led-wan", wanUp, "#2ec27e");
   setLed("svg-led-lan", lanUp, "#2ec27e");
-  setLed("svg-led-wifi", wifiUp, "#4f8cff");
+  setLed("svg-led-wifi", !!wifiIf, wifiUp ? "#2ec27e" : "#4f8cff");
   setLed("svg-led-sd", lastSys.sd_present || lastSys.emmc_present, "#2ec27e");
   setLed("svg-led-usb", usbHostReady || usbDevs.length > 0, usbDevs.length ? "#4f8cff" : "#2ec27e");
 
@@ -244,7 +244,8 @@ function renderBoardVisual() {
   $("svg-wan-stat").setAttribute("fill", wanUp ? "#7ae5b1" : "#8f98ad");
   $("svg-lan-stat").textContent = lanUp ? `${lanIf.speed > 0 ? lanIf.speed + "M" : "UP"} • ${((brIf && brIf.ip) || "192.168.10.1").split("/")[0]}` : "offline";
   $("svg-lan-stat").setAttribute("fill", lanUp ? "#7ae5b1" : "#8f98ad");
-  $("svg-wifi-stat").textContent = wifiIf ? (wifiUp ? "wlan0 • AP ON" : "wlan0 • ready") : "no driver";
+  $("svg-wifi-stat").textContent = wifiIf ? (wifiUp ? `${wifiName} • AP ON` : `${wifiName} • ready`) : "no driver";
+  $("svg-wifi-stat").setAttribute("fill", wifiUp ? "#7ae5b1" : (wifiIf ? "#9bc0ff" : "#8f98ad"));
   if (usbHubs.length > 0) {
     $("svg-usb-stat").textContent = `Хаб (${totalHubPorts}п) • ${usbPeriphs.length} устр.`;
     $("svg-usb-stat").setAttribute("fill", "#9bc0ff");
@@ -256,13 +257,13 @@ function renderBoardVisual() {
     $("svg-usb-stat").setAttribute("fill", usbHostReady ? "#7ae5b1" : "#8f98ad");
   }
   $("svg-sd-stat").textContent = `${lastSys.sd_present ? "SD OK" : "no SD"} / ${lastSys.emmc_present ? "eMMC" : "no eMMC"}`;
-  $("svg-soc-temp").textContent = lastSys.temp_c ? `${lastSys.temp_c.toFixed(1)} °C` : "— °C";
+  $("svg-soc-temp").textContent = lastSys.temp_c > 0 ? `${lastSys.temp_c.toFixed(1)} °C` : `CPU ${lastSys.cpu_pct || 0}%`;
 
   // Live "Currently Connected" strip
   const chips = [];
   chips.push(`<span class="chip click ${wanUp ? "ok" : ""}" data-bport="wan">WAN (${esc(wanName)}): ${wanUp ? esc((wanIf.speed > 0 ? wanIf.speed + " Мбит" : "link")) : "нет кабеля"}</span>`);
   chips.push(`<span class="chip click ${lanUp ? "ok" : ""}" data-bport="lan">LAN (${esc(lanName)}): ${lanUp ? esc((lanIf.speed > 0 ? lanIf.speed + " Мбит" : "link")) : "нет кабеля"}</span>`);
-  chips.push(`<span class="chip click ${wifiUp ? "ok" : ""}" data-bport="wifi">Wi-Fi: ${wifiUp ? "активен" : "выкл"}</span>`);
+  chips.push(`<span class="chip click ${wifiIf ? "ok" : ""}" data-bport="wifi">Wi-Fi: ${wifiIf ? (wifiUp ? "активен" : "готов (выкл)") : "нет драйвера"}</span>`);
   chips.push(`<span class="chip click ${usbDevs.length || usbHostReady ? "ok" : ""}" data-bport="usb">USB-C: ${usbHubs.length ? `${usbHubs.length} хаб • ` : ""}${usbPeriphs.length} устр.${usbHostReady ? "" : " (нет host)"}</span>`);
   usbDevs.forEach((u) => {
     chips.push(`<span class="chip click ok" data-bport="usb">${esc(usbShortChipLabel(u))}</span>`);
