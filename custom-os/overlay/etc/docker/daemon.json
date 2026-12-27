@@ -1,0 +1,11 @@
+{
+  "storage-driver": "overlay2",
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "5m",
+    "max-file": "2"
+  },
+  "default-address-pools": [
+    { "base": "172.24.0.0/16", "size": 24 }
+  ]
+}

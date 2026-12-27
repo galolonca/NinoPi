@@ -101,6 +101,11 @@
               <button class="btn accent" id="btn-and-microg">Установить microG</button>
               <button class="btn danger" id="btn-and-reset">Сбросить /data</button>
             </div>
+            <div class="row wrap gap" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+              <span id="and-docker-hint" class="small muted">Docker: проверка...</span>
+              <button type="button" class="btn sm" id="btn-and-docker-start">Запустить Docker</button>
+              <button type="button" class="btn sm" id="btn-and-docker-restart">Перезапустить Docker</button>
+            </div>
             <p class="muted small">На 1 ГБ ОЗУ Android ограничен 720 МБ + zram, веб-панель защищена от OOM. В выключенном состоянии контейнер ест 0 МБ ОЗУ.</p>
           </div>
           <div class="card">
@@ -857,6 +862,7 @@
 
         <div class="sec-sub-tabs">
           <button type="button" class="sec-sub-btn active" data-secsub="overview" data-i18n="sec_sub_overview">Политики и IPS</button>
+          <button type="button" class="sec-sub-btn" data-secsub="providers" data-i18n="sec_sub_providers">Провайдеры IPS</button>
           <button type="button" class="sec-sub-btn" data-secsub="ipbl" data-i18n="sec_sub_ipbl">IP-блоклисты</button>
           <button type="button" class="sec-sub-btn" data-secsub="geo" data-i18n="sec_sub_geo">Геоблокировка</button>
           <button type="button" class="sec-sub-btn" data-secsub="dnsbl" data-i18n="sec_sub_dnsbl">DNS-защита (DNSBL)</button>
@@ -935,6 +941,67 @@
                   <button type="button" class="btn sm danger" id="btn-ssh-pw-clear" title="Сбросить пароль root">Без пароля</button>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB: IPFire IDS/IPS Ruleset Providers -->
+        <div id="secsub-providers" class="secsub">
+          <div class="card" style="margin-bottom:14px">
+            <div class="row between wrap" style="gap:10px;margin-bottom:10px">
+              <div class="row gap" style="margin-top:0">
+                <h3 style="margin:0">Провайдеры правил IDS / IPS (IPFire)</h3>
+                <span id="sec-prov-meta" class="badge">0 правил • 0 IOC</span>
+              </div>
+              <div class="row wrap gap" style="margin-top:0">
+                <button type="button" class="btn sm" id="btn-sec-prov-rec">Рекомендуемые IPFire</button>
+                <button type="button" class="btn sm primary" id="btn-sec-upd-prov">Сохранить и обновить провайдеров</button>
+              </div>
+            </div>
+            <div class="row wrap between gap" style="margin:0 0 10px 0;padding:8px 10px;border:1px solid var(--border);border-radius:8px">
+              <div class="row wrap gap" style="margin-top:0">
+                <span class="small muted"><strong>Мониторить зоны:</strong></span>
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-zone-wan" /><span>WAN (RED)</span></label>
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-zone-lan" /><span>LAN (GREEN)</span></label>
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-zone-vpn" /><span>VPN (WG/AWG/TUN)</span></label>
+              </div>
+              <label class="row gap" style="margin:0">
+                <span class="small muted">Интервал автообновления:</span>
+                <select id="sec-prov-interval">
+                  <option value="daily">Ежедневно</option>
+                  <option value="weekly">Еженедельно</option>
+                  <option value="manual">Вручную</option>
+                </select>
+              </label>
+            </div>
+            <div class="tbl-scroll">
+              <table class="tbl compact">
+                <thead>
+                  <tr><th>Провайдер</th><th>Режим</th><th>Автообновление</th><th>Статус</th><th>Правила / IOC</th><th>Действия</th></tr>
+                </thead>
+                <tbody id="tbl-sec-providers"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Добавить или изменить провайдера (как в IPFire ids.cgi)</h3>
+            <div class="grid-2" style="gap:10px;margin-bottom:8px">
+              <label>Провайдер правил
+                <select id="sec-prov-select"></select>
+              </label>
+              <label>Код подписки / Oinkcode (если требуется)
+                <input id="sec-prov-code" placeholder="Оставьте пустым для бесплатных провайдеров" />
+              </label>
+            </div>
+            <div id="sec-prov-desc" class="muted small" style="margin-bottom:8px"></div>
+            <div class="row wrap between gap" style="margin-top:0">
+              <div class="row wrap gap" style="margin-top:0">
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-prov-en" checked /><span>Включён</span></label>
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-prov-mon" /><span>Только мониторинг (IDS, без блокировки)</span></label>
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-prov-auto" checked /><span>Автообновление</span></label>
+              </div>
+              <button type="button" class="btn primary" id="btn-sec-prov-add">Добавить / Обновить провайдера</button>
             </div>
           </div>
         </div>
@@ -1074,6 +1141,7 @@
                   <option value="dnsmasq">dnsmasq</option>
                   <option value="singbox">sing-box</option>
                   <option value="openvpn">openvpn</option>
+                  <option value="docker">docker (демон)</option>
                   <option value="microg">microG</option>
                 </select>
                 <button class="btn" id="btn-log-load" data-i18n="refresh">Обновить</button>
@@ -1099,6 +1167,30 @@
             </label>
             <button class="btn primary" id="btn-lang-save" data-i18n="apply">Применить</button>
           </div>
+        </div>
+        <div class="card" style="margin-bottom:14px">
+          <div class="row between wrap" style="gap:10px;margin-bottom:8px">
+            <h3 style="margin:0" data-i18n="sys_docker_title">Docker (контейнеры и Android APK)</h3>
+            <span id="dk-badge" class="badge">—</span>
+          </div>
+          <div id="dk-meta" class="muted small" style="margin-bottom:8px">Загрузка...</div>
+          <div class="row wrap between gap" style="margin:0 0 10px 0">
+            <label class="switch" style="margin:0"><input type="checkbox" id="dk-autostart" /><span>Автозапуск Docker при старте роутера</span></label>
+            <div class="row wrap gap" style="margin-top:0">
+              <button type="button" class="btn sm primary" id="btn-dk-start">Запустить</button>
+              <button type="button" class="btn sm" id="btn-dk-restart">Перезапустить</button>
+              <button type="button" class="btn sm" id="btn-dk-stop">Остановить</button>
+              <button type="button" class="btn sm danger" id="btn-dk-prune">Очистить кеш</button>
+              <button type="button" class="btn sm" id="btn-dk-refresh">Обновить</button>
+            </div>
+          </div>
+          <div class="tbl-scroll" style="margin-bottom:8px">
+            <table class="tbl compact">
+              <thead><tr><th>Контейнер</th><th>Образ</th><th>Состояние</th><th>Статус</th></tr></thead>
+              <tbody id="tbl-dk-containers"><tr><td colspan="4" class="muted">Нет данных</td></tr></tbody>
+            </table>
+          </div>
+          <pre id="dk-log" class="console" style="min-height:60px;max-height:140px"></pre>
         </div>
         <div class="grid-2">
           <div class="card">

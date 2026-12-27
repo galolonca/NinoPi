@@ -23,6 +23,27 @@ var (
 	reAutobanSet = regexp.MustCompile(`set\s+autoban_v4\s*\{[\s\S]*?elements\s*=\s*\{([\s\S]*?)\}`)
 	reIPv4Token  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	reCountryCC  = regexp.MustCompile(`^[A-Z]{2}$`)
+	reSubCode    = regexp.MustCompile(`^[A-Za-z0-9._-]{0,128}$`)
+
+	validIPFireProviders = map[string]bool{
+		"emerging":                 true,
+		"emerging_pro":             true,
+		"community":                true,
+		"registered":               true,
+		"subscripted":              true,
+		"etnetera_aggressive":      true,
+		"oisf_trafficid":           true,
+		"threatfox":                true,
+		"tgreen":                   true,
+		"julioliraup_antiphishing": true,
+		"ipfire_dbl":               true,
+	}
+
+	validIDSZones = map[string]bool{
+		"wan": true,
+		"lan": true,
+		"vpn": true,
+	}
 
 	validIPFireBlocklists = map[string]bool{
 		"EMERGING_FWRULE":      true,
@@ -52,10 +73,21 @@ var (
 	}
 )
 
+type IDSProvider struct {
+	ID               string `json:"id"`
+	Enabled          bool   `json:"enabled"`
+	MonitorOnly      bool   `json:"monitor_only"`
+	AutoUpdate       bool   `json:"autoupdate"`
+	SubscriptionCode string `json:"subscription_code"`
+}
+
 type SecurityConfig struct {
-	IDSEnabled         bool     `json:"ids_enabled"`
-	IDSMode            string   `json:"ids_mode"`
-	FWInputAction      string   `json:"fw_input_action"`
+	IDSEnabled         bool          `json:"ids_enabled"`
+	IDSMode            string        `json:"ids_mode"`
+	IDSUpdateInterval  string        `json:"ids_update_interval"`
+	IDSMonitoredZones  []string      `json:"ids_monitored_zones"`
+	IDSProviders       []IDSProvider `json:"ids_providers"`
+	FWInputAction      string        `json:"fw_input_action"`
 	FWForwardAction    string   `json:"fw_forward_action"`
 	FWOutgoingMode     string   `json:"fw_outgoing_mode"`
 	SynFloodProtect    bool     `json:"syn_flood_protect"`
@@ -92,9 +124,14 @@ type SecurityConfig struct {
 
 func defaultSecurityConfig() SecurityConfig {
 	return SecurityConfig{
-		IDSEnabled:         true,
-		IDSMode:            "ips",
-		FWInputAction:      "drop",
+		IDSEnabled:        true,
+		IDSMode:           "ips",
+		IDSUpdateInterval: "daily",
+		IDSMonitoredZones: []string{"wan"},
+		IDSProviders: []IDSProvider{
+			{ID: "emerging", Enabled: true, MonitorOnly: false, AutoUpdate: true, SubscriptionCode: ""},
+		},
+		FWInputAction:     "drop",
 		FWForwardAction:    "drop",
 		FWOutgoingMode:     "allowed",
 		SynFloodProtect:    true,
@@ -231,6 +268,15 @@ func (s *Server) getSecurityConfig() SecurityConfig {
 	}
 	if sc.IDSMode != "ips" && sc.IDSMode != "ids" {
 		sc.IDSMode = "ips"
+	}
+	if sc.IDSUpdateInterval != "daily" && sc.IDSUpdateInterval != "weekly" && sc.IDSUpdateInterval != "manual" {
+		sc.IDSUpdateInterval = "daily"
+	}
+	if len(sc.IDSMonitoredZones) == 0 {
+		sc.IDSMonitoredZones = []string{"wan"}
+	}
+	if sc.IDSProviders == nil {
+		sc.IDSProviders = []IDSProvider{}
 	}
 	if sc.FWInputAction != "drop" && sc.FWInputAction != "reject" {
 		sc.FWInputAction = "drop"
@@ -400,8 +446,10 @@ func (s *Server) buildSecurityStatus() map[string]any {
 		"sec_ssh_brute": 0,
 		"sec_ipbl":      0,
 		"sec_geoblock":  0,
-		"sec_smb":       0,
-		"sec_newnotsyn": 0,
+		"sec_smb":          0,
+		"sec_newnotsyn":    0,
+		"sec_provider":     0,
+		"sec_provider_mon": 0,
 	}
 	autobanSet := make(map[string]bool)
 	for _, ip := range s.listLoginLockouts() {
@@ -438,12 +486,23 @@ func (s *Server) buildSecurityStatus() map[string]any {
 	wifiEn, _ := cfg["wifi_enabled"].(bool)
 	adblockEn, _ := cfg["adblock_enabled"].(bool)
 
+	provActive := false
+	if sc.IDSEnabled {
+		for _, p := range sc.IDSProviders {
+			if p.Enabled {
+				provActive = true
+				break
+			}
+		}
+	}
+
 	audit := map[string]bool{
 		"default_webui_pass": defPass,
 		"root_empty_pass":    rootEmpty,
 		"wan_ssh_closed":     !sc.WANSSHAllow,
 		"wan_webui_closed":   !sc.WANWebUIRFC1918,
 		"ids_active":         sc.IDSEnabled && sc.SynFloodProtect && sc.PortscanProtect,
+		"providers_active":   provActive,
 		"bruteforce_active":  sc.BruteforceProtect,
 		"wifi_strong_sec":    !wifiEn || (wifiSec != "open"),
 		"adblock_active":     adblockEn,
@@ -492,6 +551,7 @@ func (s *Server) buildSecurityStatus() map[string]any {
 		"ipblocklist": map[string]any{"entries": 0, "updated": "", "counts": map[string]any{}},
 		"geoblock":    map[string]any{"entries": 0, "updated": "", "counts": map[string]any{}},
 		"dnsbl":       map[string]any{"domains": 0, "updated": "", "counts": map[string]any{}},
+		"providers":   map[string]any{"rules": 0, "ips": 0, "domains": 0, "updated": "", "per_provider": map[string]any{}},
 	}
 	if fOut, err := runCmdStdout(5*time.Second, "/usr/local/sbin/r28s-secfeeds", "status"); err == nil {
 		var parsed map[string]any
@@ -580,6 +640,59 @@ func (s *Server) handleSecurityConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный режим IPS/IDS"})
 		return
 	}
+	if sc.IDSUpdateInterval == "" {
+		sc.IDSUpdateInterval = "daily"
+	}
+	if sc.IDSUpdateInterval != "daily" && sc.IDSUpdateInterval != "weekly" && sc.IDSUpdateInterval != "manual" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный интервал обновления провайдеров IPS"})
+		return
+	}
+	cleanZones := make([]string, 0, len(sc.IDSMonitoredZones))
+	seenZones := map[string]bool{}
+	for _, z := range sc.IDSMonitoredZones {
+		zl := strings.ToLower(strings.TrimSpace(z))
+		if zl == "" {
+			continue
+		}
+		if !validIDSZones[zl] {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректная зона IPS: " + z})
+			return
+		}
+		if !seenZones[zl] {
+			seenZones[zl] = true
+			cleanZones = append(cleanZones, zl)
+		}
+	}
+	if len(cleanZones) == 0 {
+		cleanZones = []string{"wan"}
+	}
+	sc.IDSMonitoredZones = cleanZones
+
+	cleanProv := make([]IDSProvider, 0, len(sc.IDSProviders))
+	seenProv := map[string]bool{}
+	for _, p := range sc.IDSProviders {
+		pid := strings.ToLower(strings.TrimSpace(p.ID))
+		if !validIPFireProviders[pid] {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный провайдер IPS: " + p.ID})
+			return
+		}
+		code := strings.TrimSpace(p.SubscriptionCode)
+		if !reSubCode.MatchString(code) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный код подписки для провайдера: " + pid})
+			return
+		}
+		if !seenProv[pid] {
+			seenProv[pid] = true
+			cleanProv = append(cleanProv, IDSProvider{
+				ID:               pid,
+				Enabled:          p.Enabled,
+				MonitorOnly:      p.MonitorOnly,
+				AutoUpdate:       p.AutoUpdate,
+				SubscriptionCode: code,
+			})
+		}
+	}
+	sc.IDSProviders = cleanProv
 	if sc.FWInputAction == "" {
 		sc.FWInputAction = "drop"
 	}
@@ -690,7 +803,7 @@ func (s *Server) handleSecurityFeeds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "update-ipbl", "update-geo", "update-dnsbl", "update-all":
+	case "update-providers", "update-ipbl", "update-geo", "update-dnsbl", "update-all":
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown feed action"})
 		return

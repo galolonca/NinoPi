@@ -210,6 +210,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/vpnclient/routes", s.requireAuth(s.handleVPNClientRoutes))
 	s.mux.HandleFunc("POST /api/vpnclient/zapret", s.requireAuth(s.handleVPNClientZapret))
 
+	// Docker daemon management
+	s.mux.HandleFunc("GET /api/docker/status", s.requireAuth(s.handleDockerStatus))
+	s.mux.HandleFunc("POST /api/docker/action", s.requireAuth(s.handleDockerAction))
+
 	// Android APK Sandbox & microG
 	s.mux.HandleFunc("GET /api/android/status", s.requireAuth(s.handleAndroidStatus))
 	s.mux.HandleFunc("POST /api/android/action", s.requireAuth(s.handleAndroidAction))

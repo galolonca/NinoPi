@@ -122,6 +122,8 @@ window.R28S_I18N = {
     sec_sub_geo: "Геоблокировка",
     sec_sub_dnsbl: "DNS-защита (DNSBL)",
     sec_sub_bans: "Баны и Журнал",
+    sec_sub_providers: "Провайдеры IPS",
+    sys_docker_title: "Docker (контейнеры и Android APK)",
   },
   en: {
     login_sub: "NanoPi R28S Management Panel (RK3528A)",
@@ -231,6 +233,8 @@ window.R28S_I18N = {
     sec_sub_geo: "Location Block",
     sec_sub_dnsbl: "DNSBL Shield",
     sec_sub_bans: "Bans & Log",
+    sec_sub_providers: "IPS Providers",
+    sys_docker_title: "Docker (Containers & Android APK)",
   },
   zh: {
     login_sub: "NanoPi R28S 管理面板 (RK3528A)",
@@ -340,6 +344,8 @@ window.R28S_I18N = {
     sec_sub_geo: "国家/地区拦截",
     sec_sub_dnsbl: "DNSBL 防护",
     sec_sub_bans: "封禁与日志",
+    sec_sub_providers: "IPS 规则源",
+    sys_docker_title: "Docker（容器与 Android APK）",
   },
   es: {
     login_sub: "Panel de control NanoPi R28S (RK3528A)",
@@ -449,6 +455,8 @@ window.R28S_I18N = {
     sec_sub_geo: "Bloqueo GeoIP",
     sec_sub_dnsbl: "Escudo DNSBL",
     sec_sub_bans: "Bloqueos y Log",
+    sec_sub_providers: "Proveedores IPS",
+    sys_docker_title: "Docker (Contenedores y Android APK)",
   },
   de: {
     login_sub: "NanoPi R28S Verwaltung (RK3528A)",
@@ -558,6 +566,8 @@ window.R28S_I18N = {
     sec_sub_geo: "GeoIP-Sperre",
     sec_sub_dnsbl: "DNSBL-Schutz",
     sec_sub_bans: "Sperren & Log",
+    sec_sub_providers: "IPS-Anbieter",
+    sys_docker_title: "Docker (Container & Android APK)",
   },
   fr: {
     login_sub: "Panneau NanoPi R28S (RK3528A)",
@@ -667,6 +677,8 @@ window.R28S_I18N = {
     sec_sub_geo: "Blocage GeoIP",
     sec_sub_dnsbl: "Bouclier DNSBL",
     sec_sub_bans: "Bans & Journal",
+    sec_sub_providers: "Fournisseurs IPS",
+    sys_docker_title: "Docker (Conteneurs & Android APK)",
   },
   pt: {
     login_sub: "Painel NanoPi R28S (RK3528A)",
@@ -776,6 +788,8 @@ window.R28S_I18N = {
     sec_sub_geo: "Bloqueio GeoIP",
     sec_sub_dnsbl: "Proteção DNSBL",
     sec_sub_bans: "Bloqueios e Log",
+    sec_sub_providers: "Provedores IPS",
+    sys_docker_title: "Docker (Contêineres e Android APK)",
   },
   it: {
     login_sub: "Pannello NanoPi R28S (RK3528A)",
@@ -885,6 +899,8 @@ window.R28S_I18N = {
     sec_sub_geo: "Blocco GeoIP",
     sec_sub_dnsbl: "Scudo DNSBL",
     sec_sub_bans: "Ban e Log",
+    sec_sub_providers: "Provider IPS",
+    sys_docker_title: "Docker (Container e Android APK)",
   },
   tr: {
     login_sub: "NanoPi R28S Yönetim Paneli (RK3528A)",
@@ -994,6 +1010,8 @@ window.R28S_I18N = {
     sec_sub_geo: "Konum Engelleme",
     sec_sub_dnsbl: "DNSBL Kalkanı",
     sec_sub_bans: "Engeller ve Günlük",
+    sec_sub_providers: "IPS Sağlayıcıları",
+    sys_docker_title: "Docker (Konteyner ve Android APK)",
   },
   ja: {
     login_sub: "NanoPi R28S 管理パネル (RK3528A)",
@@ -1103,6 +1121,8 @@ window.R28S_I18N = {
     sec_sub_geo: "国別ブロック",
     sec_sub_dnsbl: "DNSBL 防御",
     sec_sub_bans: "BAN & ログ",
+    sec_sub_providers: "IPS プロバイダー",
+    sys_docker_title: "Docker（コンテナ / Android APK）",
   },
 };
 

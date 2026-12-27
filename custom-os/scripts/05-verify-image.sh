@@ -90,6 +90,9 @@ if [ -s "${K_CFG}" ] \
     && grep -q '^CONFIG_SYN_COOKIES=y$' "${K_CFG}" \
     && grep -q '^CONFIG_NF_LOG_SYSLOG=y$' "${K_CFG}" \
     && grep -q '^CONFIG_USB_DWC3_HOST=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_CGROUP_BPF=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_NETFILTER_XTABLES_LEGACY=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_IP_NF_RAW=y$' "${K_CFG}" \
     && ! grep -qE '^CONFIG_(DRM|SOUND|MEDIA_SUPPORT)=[ym]$' "${K_CFG}"; then
     ok "6/11 Kernel config verified (initrd/reset-gpio/binderfs/zram/nftables ON; DRM/SOUND/MEDIA OFF)"
 else
@@ -119,7 +122,7 @@ done
 
 # 9. OpenRC runlevel links, /etc/network/interfaces, autologin & libbrotlienc
 MISSING_RC=""
-for l in etc/network/interfaces usr/local/sbin/r28s-autologin usr/lib/libbrotlienc.so.1 etc/runlevels/boot/networking etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd; do
+for l in etc/network/interfaces etc/docker/daemon.json usr/local/sbin/r28s-autologin usr/local/sbin/r28s-dockerctl usr/lib/libbrotlienc.so.1 etc/runlevels/sysinit/cgroups etc/runlevels/boot/networking etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/containerd etc/runlevels/default/docker etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd; do
     [ -e "${MNT}/${l}" ] || MISSING_RC="${MISSING_RC} ${l}"
 done
 [ -x "${MNT}/usr/local/sbin/r28s-autologin" ] || MISSING_RC="${MISSING_RC} r28s-autologin-not-exec"

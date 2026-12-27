@@ -208,6 +208,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		"dnsmasq":  "/var/log/r28s/dnsmasq.log",
 		"singbox":  "/var/log/r28s/sing-box.log",
 		"openvpn":  "/var/log/r28s/openvpn.log",
+		"docker":   "/var/log/docker.log",
 		"microg":   "/var/log/r28s/microg-install.log",
 		"dmesg":    "__dmesg__",
 	}
@@ -538,6 +539,37 @@ func (s *Server) handleVPNPost(w http.ResponseWriter, r *http.Request) {
 	}
 	st, _ := runCmdStdout(10*time.Second, "/usr/local/sbin/r28s-vpnctl", "status")
 	writeRawJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleDockerStatus(w http.ResponseWriter, r *http.Request) {
+	out, err := runCmdStdout(15*time.Second, "/usr/local/sbin/r28s-dockerctl", "status")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
+		return
+	}
+	writeRawJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleDockerAction(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	switch req.Action {
+	case "start", "stop", "restart", "autostart-on", "autostart-off", "prune":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid docker action"})
+		return
+	}
+	out, err := runCmdStdout(60*time.Second, "/usr/local/sbin/r28s-dockerctl", req.Action)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
+		return
+	}
+	writeRawJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleAndroidStatus(w http.ResponseWriter, r *http.Request) {

@@ -245,6 +245,12 @@ func TestSecurityBruteforceAndAPI(t *testing.T) {
 	sc.WebUIMaxAttempts = 3
 	sc.BanDurationMin = 15
 	sc.IDSMode = "ids"
+	sc.IDSUpdateInterval = "daily"
+	sc.IDSMonitoredZones = []string{"wan", "vpn"}
+	sc.IDSProviders = []IDSProvider{
+		{ID: "emerging", Enabled: true, MonitorOnly: false, AutoUpdate: true, SubscriptionCode: ""},
+		{ID: "ipfire_dbl", Enabled: true, MonitorOnly: true, AutoUpdate: false, SubscriptionCode: ""},
+	}
 	sc.FWOutgoingMode = "blocked"
 	sc.IPBlocklists = []string{"SPAMHAUS_DROP", "FEODO_RECOMMENDED"}
 	sc.GeoblockCountries = []string{"KP", "IR"}
@@ -259,7 +265,35 @@ func TestSecurityBruteforceAndAPI(t *testing.T) {
 		t.Fatalf("expected 200 saving security config, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Reject invalid ids_mode & invalid country code & unknown feed action
+	// Reject invalid ids_mode, invalid provider ID, invalid interval, invalid country code, unknown feed & docker action
+	badProv := sc
+	badProv.IDSProviders = []IDSProvider{{ID: "not_real", Enabled: true}}
+	bpBody, _ := json.Marshal(badProv)
+	req = httptest.NewRequest("POST", "/api/security/config", bytes.NewReader(bpBody))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid provider id, got %d", rec.Code)
+	}
+	badInt := sc
+	badInt.IDSUpdateInterval = "hourly"
+	biBody, _ := json.Marshal(badInt)
+	req = httptest.NewRequest("POST", "/api/security/config", bytes.NewReader(biBody))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid ids_update_interval, got %d", rec.Code)
+	}
+	badDocker, _ := json.Marshal(map[string]string{"action": "bogus"})
+	req = httptest.NewRequest("POST", "/api/docker/action", bytes.NewReader(badDocker))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid docker action, got %d", rec.Code)
+	}
 	badMode := sc
 	badMode.IDSMode = "bogus"
 	bmBody, _ := json.Marshal(badMode)

@@ -178,7 +178,7 @@ chroot "${MNT}" /sbin/apk add --no-cache \
     ethtool bridge-utils ppp ppp-pppoe vlan iputils \
     dnsmasq hostapd wpa_supplicant iw wireless-regdb \
     wireguard-tools openvpn strongswan stunnel tor sing-box \
-    docker docker-cli containerd runc android-tools squashfs-tools fuse3 zram-init \
+    docker docker-cli docker-openrc containerd containerd-openrc runc android-tools squashfs-tools fuse3 zram-init \
     util-linux e2fsprogs e2fsprogs-extra dosfstools exfatprogs parted sfdisk lsblk gptfdisk \
     usbutils usb-modeswitch i2c-tools pciutils \
     htop iftop iotop iptraf-ng tcpdump mtr iperf3 nmap fping whois bind-tools \
@@ -336,14 +336,23 @@ chroot "${MNT}" /usr/sbin/chronyd -v || chroot "${MNT}" /usr/sbin/chronyd --vers
 # Run depmod inside target rootfs
 chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin depmod -a "${ACTUAL_KREL}"
 
-# Configure OpenRC runlevels (docker intentionally starts on-demand to preserve 1 GB RAM)
-for svc in devfs dmesg udev udev-trigger udev-settle; do
+# Configure OpenRC unified cgroups v2 mode for Docker & Redroid
+if [ -f "${MNT}/etc/rc.conf" ]; then
+    if grep -qE '^#?rc_cgroup_mode=' "${MNT}/etc/rc.conf"; then
+        sed -i 's|^#*rc_cgroup_mode=.*|rc_cgroup_mode="unified"|' "${MNT}/etc/rc.conf"
+    else
+        printf 'rc_cgroup_mode="unified"\n' >> "${MNT}/etc/rc.conf"
+    fi
+fi
+
+# Configure OpenRC runlevels (cgroups/containerd/docker enabled for Android APK VPN)
+for svc in devfs dmesg cgroups udev udev-trigger udev-settle; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" sysinit >/dev/null 2>&1 || true
 done
 for svc in hwclock modules sysctl hostname bootmisc networking r28s-zram r28s-firstboot r28s-network r28s-firewall; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot >/dev/null 2>&1 || true
 done
-for svc in sshd chronyd dnsmasq r28s-webui r28s-vpn-watch; do
+for svc in sshd chronyd dnsmasq containerd docker r28s-webui r28s-vpn-watch; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" default >/dev/null 2>&1 || true
 done
 

@@ -25,13 +25,16 @@ ensure_binderfs() {
 }
 
 ensure_docker() {
-    if ! rc-service docker status >/dev/null 2>&1; then
-        rc-service docker start >/dev/null 2>&1 || true
-        local i
-        for i in $(seq 1 20); do
-            docker info >/dev/null 2>&1 && break
-            sleep 1
-        done
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "Docker binary is not installed" >&2
+        exit 1
+    fi
+    if ! docker info >/dev/null 2>&1; then
+        local derr
+        if ! derr="$(/usr/local/sbin/r28s-dockerctl start 2>&1 >/dev/null)"; then
+            printf '%s\n' "${derr:-Docker daemon is not available}" >&2
+            exit 1
+        fi
     fi
     docker info >/dev/null 2>&1 || { echo "Docker daemon is not available" >&2; exit 1; }
 }
@@ -95,6 +98,8 @@ debloat_android() {
 
 cmd_status() {
     local docker_running="false"
+    local cgroups_mounted="false"
+    local docker_version=""
     local container_state="absent"
     local image
     local mem_mb="0"
@@ -112,8 +117,10 @@ cmd_status() {
     route_mode="$(jq -r '.android.route_mode // "all"' "${CFG}")"
     route_ips_json="$(jq -c '.android.route_ips // []' "${CFG}")"
 
+    mountpoint -q /sys/fs/cgroup 2>/dev/null && cgroups_mounted="true"
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         docker_running="true"
+        docker_version="$(docker info --format '{{.ServerVersion}}' 2>/dev/null || true)"
         container_state="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)"
         if [ "${container_state}" = "running" ]; then
             local raw_mem
@@ -158,6 +165,8 @@ cmd_status() {
 
     jq -n \
         --argjson docker_running "${docker_running}" \
+        --argjson cgroups_mounted "${cgroups_mounted}" \
+        --arg docker_version "${docker_version}" \
         --arg container_state "${container_state}" \
         --arg image "${image}" \
         --argjson mem_used_mb "${mem_mb}" \
@@ -173,6 +182,8 @@ cmd_status() {
         --argjson apks "${apks_json}" \
         '{
             docker_running: $docker_running,
+            cgroups_mounted: $cgroups_mounted,
+            docker_version: $docker_version,
             container_state: $container_state,
             image: $image,
             mem_used_mb: $mem_used_mb,

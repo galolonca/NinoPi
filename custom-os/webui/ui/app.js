@@ -17,6 +17,21 @@ let lastSec = null;
 let selIpbl = [];
 let selGeo = [];
 let selDnsbl = [];
+let selProviders = [];
+
+const IPFIRE_IDS_PROVIDERS = [
+  { id: "emerging", name: "Emerging Threats Open", reqSub: false, cat: "IPS/IDS", desc: "Бесплатный набор правил Emerging Threats (Proofpoint) — рекомендуется в IPFire" },
+  { id: "emerging_pro", name: "Emerging Threats Pro", reqSub: true, cat: "IPS/IDS (Pro)", desc: "Коммерческий набор правил Emerging Threats Pro (требуется код подписки)" },
+  { id: "community", name: "Snort / VRT Community Rules", reqSub: false, cat: "IPS/IDS", desc: "Бесплатные правила сообщества Talos / Snort GPLv2" },
+  { id: "registered", name: "Talos VRT (Registered)", reqSub: true, cat: "IPS/IDS (Oink)", desc: "Правила Talos для зарегистрированных пользователей (требуется Oinkcode)" },
+  { id: "subscripted", name: "Talos VRT (Subscription)", reqSub: true, cat: "IPS/IDS (Sub)", desc: "Платная подписка Snort/Talos VRT (требуется Oinkcode)" },
+  { id: "etnetera_aggressive", name: "Etnetera Aggressive Blacklist", reqSub: false, cat: "Blacklist", desc: "Агрессивный список вредоносных IP/хостов от Etnetera" },
+  { id: "oisf_trafficid", name: "OISF Traffic ID Rules", reqSub: false, cat: "Traffic ID", desc: "Идентификация типов трафика и приложений (Open Information Security Foundation)" },
+  { id: "threatfox", name: "abuse.ch ThreatFox IOC", reqSub: false, cat: "IOC / C&C", desc: "Индикаторы компрометации ThreatFox (при пустом коде — открытый CSV-фид)" },
+  { id: "tgreen", name: "Travis Green Hunting Rules", reqSub: false, cat: "Hunting", desc: "Сигнатуры для поиска скрытых угроз и малвари" },
+  { id: "julioliraup_antiphishing", name: "julioliraup / Antiphishing", reqSub: false, cat: "Phishing", desc: "Защита от фишинговых доменов и атак" },
+  { id: "ipfire_dbl", name: "IPFire DBL (Domain Blocklist)", reqSub: false, cat: "DBL / DNS", desc: "Официальный список вредоносных доменов IPFire" },
+];
 
 const IPFIRE_IPBL_SOURCES = [
   { key: "EMERGING_FWRULE", name: "Emerging Threats Blocklist", cat: "composite", desc: "Сводный список вредоносных IP/подсетей (включает DROP/Feodo/DShield)" },
@@ -129,11 +144,12 @@ function switchTab(tab) {
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + tab));
   if (tab === "dash") loadDash();
-  if (tab === "android") loadAndroid();
+  if (tab === "android") { loadAndroid(); loadDocker(); }
   if (tab === "vpn") { loadVPNClient(); loadNativeVPN(); }
   if (tab === "net") { loadConfig(); loadAdblock(); loadDash(); loadWiFiStatus(); }
   if (tab === "sec") { loadSecurity(); }
   if (tab === "diag") { loadLogs(); loadConntrack(); }
+  if (tab === "sys") { loadDocker(); }
 }
 
 function ifaceByName(name) {
@@ -494,7 +510,16 @@ async function loadDash() {
 
 /* ==================== ANDROID APK SANDBOX ==================== */
 function renderAndroid(st) {
-  $("and-docker").textContent = st.docker_running ? "запущен" : "остановлен";
+  $("and-docker").textContent = st.docker_running
+    ? `запущен${st.docker_version ? " (v" + st.docker_version + ")" : ""}`
+    : (st.cgroups_mounted === false ? "остановлен (cgroups не смонтированы!)" : "остановлен");
+  const dHint = $("and-docker-hint");
+  if (dHint) {
+    dHint.textContent = st.docker_running
+      ? `Docker готов${st.docker_version ? " v" + st.docker_version : ""}${st.cgroups_mounted ? " • cgroups v2 OK" : ""}`
+      : `Docker недоступен${st.cgroups_mounted === false ? " (нет cgroups v2)" : ""} — нажмите «Запустить Docker»`;
+    dHint.style.color = st.docker_running ? "#7ae5b1" : "#f5a623";
+  }
   $("and-state").textContent = st.container_state;
   $("and-mem").textContent = st.mem_used_mb ? st.mem_used_mb + " МБ" : "0 МБ";
   $("and-adb").textContent = st.adb_state + (st.boot_completed ? " (готов)" : "");
@@ -1114,6 +1139,127 @@ async function runWiFiScan() {
   }
 }
 
+function renderDocker(d) {
+  if (!d) return;
+  const badge = $("dk-badge");
+  const meta = $("dk-meta");
+  const auto = $("dk-autostart");
+  const tb = $("tbl-dk-containers");
+  const log = $("dk-log");
+  if (badge) {
+    badge.textContent = d.running ? `Запущен${d.version ? " v" + d.version : ""}` : "Остановлен";
+    badge.className = "badge " + (d.running ? "ok" : "");
+  }
+  if (meta) {
+    meta.textContent = `cgroups v2: ${d.cgroups_mounted ? "OK" : "НЕТ"} • containerd: ${d.containerd_running ? "OK" : "выкл."} • драйвер: ${d.storage_driver || "overlay2"} • контейнеров: ${d.containers_running || 0}/${d.containers_total || 0} • образов: ${d.images_count || 0}${d.disk_usage ? " • " + d.disk_usage : ""}`;
+  }
+  if (auto) auto.checked = !!d.autostart;
+  const dHint = $("and-docker-hint");
+  if (dHint) {
+    dHint.textContent = d.running
+      ? `Docker готов${d.version ? " v" + d.version : ""}${d.cgroups_mounted ? " • cgroups v2 OK" : ""}`
+      : `Docker остановлен${d.cgroups_mounted ? "" : " (нет cgroups v2)"} — нажмите «Запустить Docker»`;
+    dHint.style.color = d.running ? "#7ae5b1" : "#f5a623";
+  }
+  if (tb) {
+    const cs = Array.isArray(d.containers) ? d.containers : [];
+    tb.innerHTML = cs.length
+      ? cs.map((c) => `<tr><td><strong>${esc(c.name)}</strong><div class="muted small"><code>${esc((c.id || "").slice(0, 12))}</code></div></td><td class="small">${esc(c.image)}</td><td><span class="badge ${c.state === "running" ? "ok" : ""}">${esc(c.state)}</span></td><td class="small muted">${esc(c.status)}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="muted">${d.running ? "Контейнеры пока не созданы" : "Docker остановлен"}</td></tr>`;
+  }
+  if (log) log.textContent = d.log_tail || "(лог Docker пуст)";
+}
+
+async function loadDocker() {
+  try {
+    const d = await api("/api/docker/status");
+    renderDocker(d);
+  } catch (e) {
+    if ($("dk-meta")) $("dk-meta").textContent = e.message;
+  }
+}
+
+async function runDockerAction(action, label) {
+  toast(`Docker: ${label}...`);
+  try {
+    const d = await api("/api/docker/action", { method: "POST", body: { action } });
+    renderDocker(d);
+    toast(`Docker: ${label} — OK`);
+    if ($("tab-android") && $("tab-android").classList.contains("active")) loadAndroid();
+  } catch (e) {
+    toast(e.message, true);
+    loadDocker();
+  }
+}
+
+function populateProviderSelect() {
+  const sel = $("sec-prov-select");
+  if (!sel || sel.options.length > 0) return;
+  sel.innerHTML = IPFIRE_IDS_PROVIDERS.map((p) =>
+    `<option value="${esc(p.id)}">${esc(p.name)}${p.reqSub ? " [ключ]" : ""}</option>`
+  ).join("");
+  const updDesc = () => {
+    const p = IPFIRE_IDS_PROVIDERS.find((x) => x.id === sel.value);
+    const el = $("sec-prov-desc");
+    if (el && p) el.textContent = `${p.cat}: ${p.desc}${p.reqSub ? " — требуется код подписки/Oinkcode." : " — бесплатный доступ."}`;
+  };
+  sel.onchange = updDesc;
+  updDesc();
+}
+
+function renderProvidersTable(feeds) {
+  populateProviderSelect();
+  const tb = $("tbl-sec-providers");
+  if (!tb) return;
+  const per = (feeds && feeds.providers && feeds.providers.per_provider) || {};
+  if (!selProviders.length) {
+    tb.innerHTML = `<tr><td colspan="6" class="muted">Провайдеры не выбраны — добавьте провайдера ниже или нажмите «Рекомендуемые IPFire»</td></tr>`;
+    return;
+  }
+  tb.innerHTML = selProviders.map((p, idx) => {
+    const meta = IPFIRE_IDS_PROVIDERS.find((x) => x.id === p.id) || { name: p.id, cat: "IPS", reqSub: false };
+    const st = per[p.id] || {};
+    const statsTxt = st.status === "download_failed"
+      ? "ошибка загрузки"
+      : (st.status === "code_required" ? "нужен код" : `${st.rules || 0} пр. / ${st.ips || 0} IP / ${st.domains || 0} дом.`);
+    return `<tr>
+      <td><strong>${esc(meta.name)}</strong><div class="muted small"><code>${esc(p.id)}</code> • ${esc(meta.cat)}${p.subscription_code ? " • ключ задан" : ""}</div></td>
+      <td><button type="button" class="btn sm" data-p-mon="${idx}">${p.monitor_only ? "IDS (лог)" : "IPS (блок)"}</button></td>
+      <td><button type="button" class="btn sm" data-p-auto="${idx}">${p.autoupdate ? "Вкл" : "Выкл"}</button></td>
+      <td><button type="button" class="btn sm ${p.enabled ? "primary" : ""}" data-p-en="${idx}">${p.enabled ? "Активен" : "Выключен"}</button></td>
+      <td class="small muted">${esc(statsTxt)}</td>
+      <td><div class="row gap" style="margin-top:0">
+        <button type="button" class="btn sm" data-p-edit="${idx}">Ред.</button>
+        <button type="button" class="btn sm danger" data-p-del="${idx}">×</button>
+      </div></td>
+    </tr>`;
+  }).join("");
+  tb.querySelectorAll("[data-p-en]").forEach((b) => {
+    b.onclick = () => { const i = Number(b.dataset.pEn); selProviders[i].enabled = !selProviders[i].enabled; renderProvidersTable(lastSec && lastSec.feeds); };
+  });
+  tb.querySelectorAll("[data-p-mon]").forEach((b) => {
+    b.onclick = () => { const i = Number(b.dataset.pMon); selProviders[i].monitor_only = !selProviders[i].monitor_only; renderProvidersTable(lastSec && lastSec.feeds); };
+  });
+  tb.querySelectorAll("[data-p-auto]").forEach((b) => {
+    b.onclick = () => { const i = Number(b.dataset.pAuto); selProviders[i].autoupdate = !selProviders[i].autoupdate; renderProvidersTable(lastSec && lastSec.feeds); };
+  });
+  tb.querySelectorAll("[data-p-edit]").forEach((b) => {
+    b.onclick = () => {
+      const p = selProviders[Number(b.dataset.pEdit)];
+      if (!p) return;
+      $("sec-prov-select").value = p.id;
+      $("sec-prov-select").dispatchEvent(new Event("change"));
+      $("sec-prov-code").value = p.subscription_code || "";
+      $("sec-prov-en").checked = !!p.enabled;
+      $("sec-prov-mon").checked = !!p.monitor_only;
+      $("sec-prov-auto").checked = !!p.autoupdate;
+    };
+  });
+  tb.querySelectorAll("[data-p-del]").forEach((b) => {
+    b.onclick = () => { selProviders.splice(Number(b.dataset.pDel), 1); renderProvidersTable(lastSec && lastSec.feeds); };
+  });
+}
+
 function renderIpblTable(feeds) {
   const tb = $("tbl-sec-ipbl");
   if (!tb) return;
@@ -1170,9 +1316,17 @@ function renderGeoGrid() {
 
 function collectSecurityForm() {
   const wl = $("sec-whitelist").value.split(",").map((s) => s.trim()).filter(Boolean);
+  const zones = [];
+  if ($("sec-zone-wan") && $("sec-zone-wan").checked) zones.push("wan");
+  if ($("sec-zone-lan") && $("sec-zone-lan").checked) zones.push("lan");
+  if ($("sec-zone-vpn") && $("sec-zone-vpn").checked) zones.push("vpn");
+  if (!zones.length) zones.push("wan");
   return {
     ids_enabled: $("sec-ids-en").checked,
     ids_mode: $("sec-ids-mode").value,
+    ids_update_interval: $("sec-prov-interval") ? $("sec-prov-interval").value : "daily",
+    ids_monitored_zones: zones,
+    ids_providers: selProviders,
     fw_input_action: $("sec-fw-in").value,
     fw_forward_action: $("sec-fw-fwd").value,
     fw_outgoing_mode: $("sec-fw-out").value,
@@ -1216,6 +1370,7 @@ function renderSecurity(d) {
   selIpbl = Array.isArray(sc.ipblocklists) ? [...sc.ipblocklists] : [];
   selGeo = Array.isArray(sc.geoblock_countries) ? [...sc.geoblock_countries] : [];
   selDnsbl = Array.isArray(sc.dnsbl_categories) ? [...sc.dnsbl_categories] : [];
+  selProviders = Array.isArray(sc.ids_providers) ? sc.ids_providers.map((p) => ({ ...p })) : [];
 
   const score = Number(d.audit_score || 0);
   $("sec-score-val").textContent = `${score}%`;
@@ -1227,6 +1382,8 @@ function renderSecurity(d) {
   const cntLabels = [
     ["sec_blacklist", "Чёрный список"],
     ["sec_autoban", "Автобан"],
+    ["sec_provider", "Провайдеры IPS"],
+    ["sec_provider_mon", "IDS монитор"],
     ["sec_ipbl", "IP-блоклисты"],
     ["sec_geoblock", "GeoIP"],
     ["sec_portscan", "Скан портов"],
@@ -1247,6 +1404,7 @@ function renderSecurity(d) {
     { lbl: "SSH на WAN", ok: !!a.wan_ssh_closed, txt: a.wan_ssh_closed ? "закрыт" : "открыт" },
     { lbl: "WebUI на WAN", ok: !!a.wan_webui_closed, txt: a.wan_webui_closed ? "закрыт" : "RFC1918", warn: !a.wan_webui_closed },
     { lbl: "IPS / Anti-DDoS", ok: !!a.ids_active, txt: a.ids_active ? (sc.ids_mode === "ids" ? "IDS (лог)" : "IPS (блок)") : "частично" },
+    { lbl: "Провайдеры IPS", ok: !!a.providers_active, txt: a.providers_active ? `${selProviders.filter((p) => p.enabled).length} актив.` : "нет актив.", warn: !a.providers_active },
     { lbl: "Анти-брутфорс", ok: !!a.bruteforce_active, txt: a.bruteforce_active ? "активен" : "выкл." },
     { lbl: "IP-блоклисты IPFire", ok: !!a.ipbl_active, txt: a.ipbl_active ? `${selIpbl.length} списков` : "выкл.", warn: !a.ipbl_active },
     { lbl: "GeoIP Location Block", ok: !!a.geoblock_active, txt: a.geoblock_active ? `${selGeo.length} стран` : "выкл.", warn: !a.geoblock_active },
@@ -1293,11 +1451,21 @@ function renderSecurity(d) {
 
   const ipblM = feeds.ipblocklist || {};
   $("sec-ipbl-meta").textContent = `${ipblM.entries || 0} записей${ipblM.updated ? " • " + ipblM.updated.slice(0, 16).replace("T", " ") : ""}`;
+  const provM = feeds.providers || {};
+  if ($("sec-prov-meta")) {
+    $("sec-prov-meta").textContent = `${provM.rules || 0} правил • ${provM.ips || 0} IP • ${provM.domains || 0} дом.${provM.updated ? " • " + provM.updated.slice(0, 16).replace("T", " ") : ""}`;
+  }
+  const zones = Array.isArray(sc.ids_monitored_zones) && sc.ids_monitored_zones.length ? sc.ids_monitored_zones : ["wan"];
+  if ($("sec-zone-wan")) $("sec-zone-wan").checked = zones.includes("wan");
+  if ($("sec-zone-lan")) $("sec-zone-lan").checked = zones.includes("lan");
+  if ($("sec-zone-vpn")) $("sec-zone-vpn").checked = zones.includes("vpn");
+  if ($("sec-prov-interval")) $("sec-prov-interval").value = sc.ids_update_interval || "daily";
   const geoM = feeds.geoblock || {};
   $("sec-geo-meta").textContent = `${geoM.entries || 0} подсетей${geoM.updated ? " • " + geoM.updated.slice(0, 16).replace("T", " ") : ""}`;
   const dnsM = feeds.dnsbl || {};
   $("sec-dnsbl-meta").textContent = `${dnsM.domains || 0} доменов${dnsM.updated ? " • " + dnsM.updated.slice(0, 16).replace("T", " ") : ""}`;
 
+  renderProvidersTable(feeds);
   renderIpblTable(feeds);
   renderDnsblTable(feeds);
   renderGeoGrid();
@@ -1812,6 +1980,48 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-sec-upd-ipbl").onclick = saveAndUpdateFeed("update-ipbl", "IP-блоклисты");
   $("btn-sec-upd-geo").onclick = saveAndUpdateFeed("update-geo", "GeoIP базы");
   $("btn-sec-upd-dnsbl").onclick = saveAndUpdateFeed("update-dnsbl", "DNSBL базы");
+  $("btn-sec-upd-prov").onclick = saveAndUpdateFeed("update-providers", "Провайдеры IPS");
+  $("btn-sec-prov-rec").onclick = () => {
+    selProviders = [
+      { id: "emerging", enabled: true, monitor_only: false, autoupdate: true, subscription_code: "" },
+      { id: "ipfire_dbl", enabled: true, monitor_only: false, autoupdate: true, subscription_code: "" },
+      { id: "threatfox", enabled: true, monitor_only: false, autoupdate: true, subscription_code: "" },
+    ];
+    renderProvidersTable(lastSec && lastSec.feeds);
+    toast("Выбраны рекомендуемые провайдеры IPFire — нажмите «Сохранить и обновить провайдеров»");
+  };
+  $("btn-sec-prov-add").onclick = () => {
+    const id = $("sec-prov-select").value;
+    const code = $("sec-prov-code").value.trim();
+    const meta = IPFIRE_IDS_PROVIDERS.find((x) => x.id === id);
+    if (meta && meta.reqSub && !code) {
+      toast("Для этого провайдера требуется код подписки / Oinkcode", true);
+      return;
+    }
+    const entry = {
+      id,
+      enabled: $("sec-prov-en").checked,
+      monitor_only: $("sec-prov-mon").checked,
+      autoupdate: $("sec-prov-auto").checked,
+      subscription_code: code,
+    };
+    const idx = selProviders.findIndex((p) => p.id === id);
+    if (idx >= 0) selProviders[idx] = entry;
+    else selProviders.push(entry);
+    $("sec-prov-code").value = "";
+    renderProvidersTable(lastSec && lastSec.feeds);
+    toast(`Провайдер ${id} добавлен в список — нажмите «Сохранить и обновить провайдеров»`);
+  };
+
+  // Docker daemon controls (System & Android APK tabs)
+  if ($("btn-dk-refresh")) $("btn-dk-refresh").onclick = loadDocker;
+  if ($("btn-dk-start")) $("btn-dk-start").onclick = () => runDockerAction("start", "запуск");
+  if ($("btn-dk-stop")) $("btn-dk-stop").onclick = () => runDockerAction("stop", "остановка");
+  if ($("btn-dk-restart")) $("btn-dk-restart").onclick = () => runDockerAction("restart", "перезапуск");
+  if ($("btn-dk-prune")) $("btn-dk-prune").onclick = () => { if (confirm("Удалить неиспользуемые образы и контейнеры Docker?")) runDockerAction("prune", "очистка кеша"); };
+  if ($("dk-autostart")) $("dk-autostart").onchange = () => runDockerAction($("dk-autostart").checked ? "autostart-on" : "autostart-off", "автозапуск");
+  if ($("btn-and-docker-start")) $("btn-and-docker-start").onclick = () => runDockerAction("start", "запуск");
+  if ($("btn-and-docker-restart")) $("btn-and-docker-restart").onclick = () => runDockerAction("restart", "перезапуск");
 
   $("btn-sec-refresh").onclick = loadSecurity;
   $("btn-sec-save").onclick = async () => {

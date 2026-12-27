@@ -39,6 +39,11 @@
   "security": {
     "ids_enabled": true,
     "ids_mode": "ips",
+    "ids_update_interval": "daily",
+    "ids_monitored_zones": ["wan"],
+    "ids_providers": [
+      { "id": "emerging", "enabled": true, "monitor_only": false, "autoupdate": true, "subscription_code": "" }
+    ],
     "fw_input_action": "drop",
     "fw_forward_action": "drop",
     "fw_outgoing_mode": "allowed",

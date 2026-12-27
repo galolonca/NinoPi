@@ -122,7 +122,20 @@ ROUTE_IPS="$(jq -r '(.android.route_ips // []) | join(", ")' "${CFG}")"
 NFT_FILE="/etc/nftables.d/r28s.nft"
 IPBL_ELEMS_FILE="/var/lib/r28s/ipblocklist/elements.nft"
 GEO_ELEMS_FILE="/var/lib/r28s/geoblock/elements.nft"
+PROV_BLOCK_FILE="/var/lib/r28s/providers/block_elements.nft"
+PROV_MON_FILE="/var/lib/r28s/providers/monitor_elements.nft"
 mkdir -p /etc/nftables.d
+
+# Build IPFire IDS monitored zone interface list
+ZONE_IF_ELEMS=""
+while IFS= read -r z; do
+    case "${z}" in
+        wan) ZONE_IF_ELEMS="${ZONE_IF_ELEMS:+${ZONE_IF_ELEMS}, }\"${WAN_EGRESS}\"" ;;
+        lan) ZONE_IF_ELEMS="${ZONE_IF_ELEMS:+${ZONE_IF_ELEMS}, }\"br-lan\"" ;;
+        vpn) ZONE_IF_ELEMS="${ZONE_IF_ELEMS:+${ZONE_IF_ELEMS}, }\"wg*\", \"awg*\", \"tun*\"" ;;
+    esac
+done < <(jq -r '.security.ids_monitored_zones[]?' "${CFG}" 2>/dev/null || true)
+[ -n "${ZONE_IF_ELEMS}" ] || ZONE_IF_ELEMS="\"${WAN_EGRESS}\""
 
 # Build port forward DNAT lines safely
 DNAT_LINES=""
@@ -249,9 +262,33 @@ if command -v docker >/dev/null 2>&1; then
 fi
 
 render_nft() {
-    local use_ipbl="$1" use_geo="$2"
+    local use_ipbl="$1" use_geo="$2" use_prov="${3:-1}"
     local ipbl_set="" ipbl_in="" ipbl_out=""
     local geo_set="" geo_in="" geo_out=""
+    local prov_b_set="" prov_b_in="" prov_b_out=""
+    local prov_m_set="" prov_m_in="" prov_m_out=""
+
+    if [ "${use_prov}" = "1" ] && [ "${IDS_EN}" = "true" ] && [ -s "${PROV_BLOCK_FILE}" ]; then
+        prov_b_set="    set ids_prov_block_v4 {
+        type ipv4_addr
+        flags interval
+        auto-merge
+        include \"${PROV_BLOCK_FILE}\"
+    }"
+        prov_b_in="        iifname { ${ZONE_IF_ELEMS} } ip saddr != @whitelist_v4 ip saddr @ids_prov_block_v4 jump sec_drop_provider\n"
+        prov_b_out="        oifname { ${ZONE_IF_ELEMS} } ip daddr @ids_prov_block_v4 jump sec_drop_provider\n"
+    fi
+
+    if [ "${use_prov}" = "1" ] && [ "${IDS_EN}" = "true" ] && [ -s "${PROV_MON_FILE}" ]; then
+        prov_m_set="    set ids_prov_mon_v4 {
+        type ipv4_addr
+        flags interval
+        auto-merge
+        include \"${PROV_MON_FILE}\"
+    }"
+        prov_m_in="        iifname { ${ZONE_IF_ELEMS} } ip saddr != @whitelist_v4 ip saddr @ids_prov_mon_v4 jump sec_mon_provider\n"
+        prov_m_out="        oifname { ${ZONE_IF_ELEMS} } ip daddr @ids_prov_mon_v4 jump sec_mon_provider\n"
+    fi
 
     if [ "${use_ipbl}" = "1" ] && [ "${IPBL_EN}" = "true" ] && [ -s "${IPBL_ELEMS_FILE}" ]; then
         ipbl_set="    set ipblocklist_v4 {
@@ -305,6 +342,8 @@ ${WL_SET_LINE}
 
 ${ipbl_set}
 ${geo_set}
+${prov_b_set}
+${prov_m_set}
 
     set autoban_v4 {
         type ipv4_addr
@@ -350,6 +389,17 @@ $(log_line "GEOBLOCK" "${LOG_DROP_HOSTILE}")
         counter drop comment "sec_geoblock"
     }
 
+    chain sec_drop_provider {
+${IDS_BAN_LINE}
+$(log_line "IDS_PROVIDER" "${LOG_DROP_HOSTILE}")
+        counter ${IPS_VERDICT} comment "sec_provider"
+    }
+
+    chain sec_mon_provider {
+$(log_line "IDS_MON" "${LOG_BLOCKED}")
+        counter return comment "sec_provider_mon"
+    }
+
     chain sec_drop_invalid {
 $(log_line "INVALID")
         counter drop comment "sec_invalid"
@@ -393,6 +443,8 @@ $(log_line "SSH_BRUTE")
         iif "lo" accept
         ip saddr @blacklist_v4 jump sec_drop_blacklist
         ip saddr != @whitelist_v4 ip saddr @autoban_v4 jump sec_drop_autoban
+$(printf '%b' "${prov_b_in}")
+$(printf '%b' "${prov_m_in}")
 $(printf '%b' "${ipbl_in}")
 $(printf '%b' "${geo_in}")
         ct state established,related accept
@@ -402,8 +454,9 @@ $(printf '%b' "${SMB_RULE_IN}")
 $(printf '%b' "${IDS_INPUT_RULES}")
 $(printf '%b' "${ICMP_RULES}")
 
-        # Trust LAN and native VPN interfaces for router management/DHCP/DNS
+        # Trust LAN, Docker and native VPN interfaces for router management/DHCP/DNS
         iifname "br-lan" accept
+        iifname "docker0" accept
         iifname "wg*" accept
         iifname "awg*" accept
         iifname "tun*" accept
@@ -423,6 +476,10 @@ $(printf '%b' "${IN_FINAL_RULE}")
         ip saddr @blacklist_v4 jump sec_drop_blacklist
         ip daddr @blacklist_v4 jump sec_drop_blacklist
         ip saddr != @whitelist_v4 ip saddr @autoban_v4 jump sec_drop_autoban
+$(printf '%b' "${prov_b_in}")
+$(printf '%b' "${prov_b_out}")
+$(printf '%b' "${prov_m_in}")
+$(printf '%b' "${prov_m_out}")
 $(printf '%b' "${ipbl_in}")
 $(printf '%b' "${ipbl_out}")
 $(printf '%b' "${geo_in}")
@@ -437,6 +494,7 @@ $(printf '%b' "${SMB_RULE_FWD}")
         # LAN outbound (Allowed or IPFire Blocked policy)
 $(printf '%b' "${OUTGOING_FWD_RULES}")
         iifname { "wg*", "awg*", "tun*" } oifname "br-lan" accept
+        iifname "docker0" oifname { "${WAN_EGRESS}", "wg*", "awg*", "tun*" } accept
         iifname "br-*" oifname { "${WAN_EGRESS}", "wg*", "awg*", "tun*" } accept
 $(printf '%b' "${FORWARD_ALLOW_LINES}")
 $(printf '%b' "${FWD_FINAL_RULE}")
@@ -464,13 +522,13 @@ $(printf '%b' "${MANGLE_RULES}")
 EOF
 }
 
-render_nft 1 1
+render_nft 1 1 1
 if ! nft -c -f "${NFT_FILE}" >/dev/null 2>&1; then
     sed -i '/log prefix/d' "${NFT_FILE}"
 fi
 if ! nft -c -f "${NFT_FILE}" >/dev/null 2>&1; then
     # Fallback without dynamic feed includes if a downloaded list had a bad entry
-    render_nft 0 0
+    render_nft 0 0 0
     if ! nft -c -f "${NFT_FILE}" >/dev/null 2>&1; then
         sed -i '/log prefix/d' "${NFT_FILE}"
     fi
