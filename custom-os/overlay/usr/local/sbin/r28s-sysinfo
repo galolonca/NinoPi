@@ -65,14 +65,60 @@ for p in /sys/class/net/*; do
     state="$(cat "${p}/operstate" 2>/dev/null || echo unknown)"
     speed="$(cat "${p}/speed" 2>/dev/null || echo 0)"
     case "${speed}" in ''|*[!0-9-]*) speed=0 ;; esac
+    carrier="$(cat "${p}/carrier" 2>/dev/null || echo 0)"
+    case "${carrier}" in 0|1) ;; *) carrier=0 ;; esac
+    mac="$(cat "${p}/address" 2>/dev/null || echo '')"
+    driver=""
+    if [ -L "${p}/device/driver" ]; then
+        driver="$(basename "$(readlink -f "${p}/device/driver" 2>/dev/null || true)")"
+    fi
     rx="$(cat "${p}/statistics/rx_bytes" 2>/dev/null || echo 0)"
     tx="$(cat "${p}/statistics/tx_bytes" 2>/dev/null || echo 0)"
     ip4="$(ip -4 -o addr show dev "${name}" 2>/dev/null | awk '{print $4}' | head -n1 || true)"
     [ "${FIRST}" -eq 1 ] || IFACES_JSON="${IFACES_JSON},"
     FIRST=0
-    IFACES_JSON="${IFACES_JSON}{\"name\":\"${name}\",\"state\":\"${state}\",\"speed\":${speed},\"rx_bytes\":${rx},\"tx_bytes\":${tx},\"ip\":\"${ip4}\"}"
+    IFACES_JSON="${IFACES_JSON}$(jq -cn \
+        --arg name "${name}" \
+        --arg state "${state}" \
+        --argjson speed "${speed}" \
+        --argjson carrier "${carrier}" \
+        --arg mac "${mac}" \
+        --arg driver "${driver}" \
+        --argjson rx_bytes "${rx}" \
+        --argjson tx_bytes "${tx}" \
+        --arg ip "${ip4}" \
+        '{name:$name,state:$state,speed:$speed,carrier:$carrier,mac:$mac,driver:$driver,rx_bytes:$rx_bytes,tx_bytes:$tx_bytes,ip:$ip}')"
 done
 IFACES_JSON="${IFACES_JSON}]"
+
+# USB devices JSON (non-root-hub devices)
+USB_JSON="["
+UFIRST=1
+for u in /sys/bus/usb/devices/*; do
+    [ -f "${u}/idVendor" ] && [ -f "${u}/idProduct" ] || continue
+    vid="$(cat "${u}/idVendor" 2>/dev/null || true)"
+    pid="$(cat "${u}/idProduct" 2>/dev/null || true)"
+    [ -n "${vid}" ] && [ -n "${pid}" ] || continue
+    # Skip Linux Foundation root hubs (1d6b:*)
+    [ "${vid}" = "1d6b" ] && continue
+    bus="$(cat "${u}/busnum" 2>/dev/null || echo '')"
+    prod="$(cat "${u}/product" 2>/dev/null || echo 'USB Device')"
+    mfg="$(cat "${u}/manufacturer" 2>/dev/null || echo '')"
+    [ "${UFIRST}" -eq 1 ] || USB_JSON="${USB_JSON},"
+    UFIRST=0
+    USB_JSON="${USB_JSON}$(jq -cn \
+        --arg bus "${bus}" \
+        --arg id "${vid}:${pid}" \
+        --arg product "${prod}" \
+        --arg manufacturer "${mfg}" \
+        '{bus:$bus,id:$id,product:$product,manufacturer:$manufacturer}')"
+done
+USB_JSON="${USB_JSON}]"
+
+SD_PRESENT="false"
+[ -b /dev/mmcblk1 ] && SD_PRESENT="true"
+EMMC_PRESENT="false"
+[ -b /dev/mmcblk0 ] && EMMC_PRESENT="true"
 
 # DHCP leases JSON
 LEASES_JSON="["
@@ -121,6 +167,9 @@ jq -n \
     --argjson ct_count "${CT_COUNT}" \
     --argjson ct_max "${CT_MAX}" \
     --argjson interfaces "${IFACES_JSON}" \
+    --argjson usb_devices "${USB_JSON}" \
+    --argjson sd_present "${SD_PRESENT}" \
+    --argjson emmc_present "${EMMC_PRESENT}" \
     --argjson leases "${LEASES_JSON}" \
     --argjson services "${SVC_JSON}" \
     '{
@@ -142,6 +191,9 @@ jq -n \
         conntrack_count: $ct_count,
         conntrack_max: $ct_max,
         interfaces: $interfaces,
+        usb_devices: $usb_devices,
+        sd_present: $sd_present,
+        emmc_present: $emmc_present,
         leases: $leases,
         services: $services
     }'

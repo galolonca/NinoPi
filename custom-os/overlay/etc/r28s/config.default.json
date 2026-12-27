@@ -1,5 +1,6 @@
 {
   "hostname": "r28s-router",
+  "language": "ru",
   "wan_if": "eth0",
   "wan_mode": "dhcp",
   "wan_ip": "",

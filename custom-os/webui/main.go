@@ -190,13 +190,23 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/conntrack", s.requireAuth(s.handleConntrack))
 	s.mux.HandleFunc("POST /api/system/action", s.requireAuth(s.handleSystemAction))
 
-	// Router Config / AdBlock / VPN
+	// Router Config / AdBlock / VPN / Language
 	s.mux.HandleFunc("GET /api/config", s.requireAuth(s.handleGetConfig))
 	s.mux.HandleFunc("POST /api/config", s.requireAuth(s.handleSaveConfig))
+	s.mux.HandleFunc("GET /api/language", s.handleLanguageGet)
+	s.mux.HandleFunc("POST /api/language", s.requireAuth(s.handleLanguagePost))
 	s.mux.HandleFunc("GET /api/adblock", s.requireAuth(s.handleAdblockGet))
 	s.mux.HandleFunc("POST /api/adblock", s.requireAuth(s.handleAdblockPost))
 	s.mux.HandleFunc("GET /api/vpn", s.requireAuth(s.handleVPNGet))
 	s.mux.HandleFunc("POST /api/vpn", s.requireAuth(s.handleVPNPost))
+
+	// VPN Client (vless / subscriptions / routing profiles / zapret)
+	s.mux.HandleFunc("GET /api/vpnclient/state", s.requireAuth(s.handleVPNClientState))
+	s.mux.HandleFunc("POST /api/vpnclient/manual", s.requireAuth(s.handleVPNClientManual))
+	s.mux.HandleFunc("POST /api/vpnclient/sub", s.requireAuth(s.handleVPNClientSub))
+	s.mux.HandleFunc("POST /api/vpnclient/settings", s.requireAuth(s.handleVPNClientSettings))
+	s.mux.HandleFunc("POST /api/vpnclient/routes", s.requireAuth(s.handleVPNClientRoutes))
+	s.mux.HandleFunc("POST /api/vpnclient/zapret", s.requireAuth(s.handleVPNClientZapret))
 
 	// Android APK Sandbox & microG
 	s.mux.HandleFunc("GET /api/android/status", s.requireAuth(s.handleAndroidStatus))
