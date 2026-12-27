@@ -58,10 +58,10 @@ download_file "${LATEST_YAML}" "${ALPINE_MIRROR}/releases/aarch64/latest-release
 read -r ALPINE_FILE ALPINE_SHA256 < <(python3 - "${LATEST_YAML}" <<'PYEOF'
 import re, sys
 txt = open(sys.argv[1], "r", encoding="utf-8").read()
-for block in txt.split("\n- "):
-    if "flavor: alpine-minirootfs" in block:
-        mf = re.search(r"file:\s*(alpine-minirootfs-[^\s]+\.tar\.gz)", block)
-        ms = re.search(r"sha256:\s*([0-9a-fA-F]{64})", block)
+for block in re.split(r"(?m)^-(?:\s+|$)", txt):
+    if re.search(r"(?m)^\s*flavor:\s*alpine-minirootfs\s*$", block):
+        mf = re.search(r"(?m)^\s*file:\s*(alpine-minirootfs-[^\s]+\.tar\.gz)\s*$", block)
+        ms = re.search(r"(?m)^\s*sha256:\s*([0-9a-fA-F]{64})\s*$", block)
         if mf and ms:
             print(mf.group(1), ms.group(1).lower())
             sys.exit(0)
@@ -261,17 +261,17 @@ fi
 chroot "${MNT}" /bin/sh -c "printf 'root:r28s-admin\n' | chpasswd"
 
 # Run depmod inside target rootfs
-chroot "${MNT}" /sbin/depmod -a "${ACTUAL_KREL}"
+chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin depmod -a "${ACTUAL_KREL}"
 
 # Configure OpenRC runlevels (docker intentionally starts on-demand to preserve 1 GB RAM)
 for svc in devfs dmesg udev udev-trigger udev-settle; do
-    chroot "${MNT}" /sbin/rc-update add "${svc}" sysinit >/dev/null 2>&1 || true
+    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" sysinit >/dev/null 2>&1 || true
 done
 for svc in hwclock modules sysctl hostname bootmisc r28s-zram r28s-firstboot r28s-network r28s-firewall; do
-    chroot "${MNT}" /sbin/rc-update add "${svc}" boot >/dev/null 2>&1 || true
+    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot >/dev/null 2>&1 || true
 done
 for svc in sshd chronyd dnsmasq r28s-webui r28s-vpn-watch; do
-    chroot "${MNT}" /sbin/rc-update add "${svc}" default >/dev/null 2>&1 || true
+    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" default >/dev/null 2>&1 || true
 done
 
 # Replace temporary build DNS with clean local resolver symlink/file

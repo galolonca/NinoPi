@@ -62,6 +62,7 @@ jobs:
         with:
           path: /tmp/r28s-os-work/artifacts/uboot
           key: r28s-os-uboot-2026.10-${{ hashFiles('patches/u-boot/**', 'custom-os/scripts/01-build-uboot.sh') }}
+          save-always: true
 
       - name: Restore Kernel cache
         if: ${{ !inputs.skip_cache }}
@@ -70,6 +71,7 @@ jobs:
         with:
           path: /tmp/r28s-os-work/artifacts/kernel
           key: r28s-os-kernel-6.18.67-awg${{ inputs.build_amneziawg }}-aic${{ inputs.build_aic8800 }}-${{ hashFiles('patches/linux/**', 'custom-os/config/kernel/**', 'custom-os/scripts/02-build-kernel.sh') }}
+          save-always: true
 
       - name: Build U-Boot 2026.10 (if not cached)
         if: ${{ steps.cache-uboot.outputs.cache-hit != 'true' }}
