@@ -224,6 +224,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/security/config", s.requireAuth(s.handleSecurityConfig))
 	s.mux.HandleFunc("POST /api/security/ban", s.requireAuth(s.handleSecurityBan))
 	s.mux.HandleFunc("POST /api/security/ssh", s.requireAuth(s.handleSecuritySSH))
+	s.mux.HandleFunc("POST /api/security/feeds", s.requireAuth(s.handleSecurityFeeds))
 	s.mux.HandleFunc("GET /api/wifi/status", s.requireAuth(s.handleWiFiStatus))
 	s.mux.HandleFunc("POST /api/wifi/scan", s.requireAuth(s.handleWiFiScan))
 

@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+# Fetch and compile IPFire-compatible IP Blocklists, GeoIP Location Blocks & DNSBL feeds for R28S-OS
+set -euo pipefail
+
+CFG="/etc/r28s/config.json"
+[ -f "${CFG}" ] || CFG="/etc/r28s/config.default.json"
+
+IPBL_DIR="/var/lib/r28s/ipblocklist"
+GEO_DIR="/var/lib/r28s/geoblock"
+DNSBL_DIR="/var/lib/r28s/dnsbl"
+mkdir -p "${IPBL_DIR}" "${GEO_DIR}" "${DNSBL_DIR}" /etc/dnsmasq.d
+
+CMD="${1:-status}"
+
+ipbl_url() {
+    case "$1" in
+        EMERGING_FWRULE)      echo "https://rules.emergingthreats.net/fwrules/emerging-Block-IPs.txt" ;;
+        EMERGING_COMPROMISED) echo "https://rules.emergingthreats.net/blockrules/compromised-ips.txt" ;;
+        SPAMHAUS_DROP)        echo "https://www.spamhaus.org/drop/drop.txt" ;;
+        DSHIELD)              echo "https://www.dshield.org/block.txt" ;;
+        FEODO_RECOMMENDED)    echo "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt" ;;
+        CIARMY)               echo "https://cinsscore.com/list/ci-badguys.txt" ;;
+        TOR_ALL)              echo "https://www.dan.me.uk/torlist" ;;
+        TOR_EXIT)             echo "https://www.dan.me.uk/torlist/?exit" ;;
+        BOGON)                echo "https://www.team-cymru.org/Services/Bogons/bogon-bn-agg.txt" ;;
+        BOGON_FULL)           echo "https://www.team-cymru.org/Services/Bogons/fullbogons-ipv4.txt" ;;
+        SHODAN)               echo "https://isc.sans.edu/api/threatlist/shodan?tab" ;;
+        BLOCKLIST_DE)         echo "https://lists.blocklist.de/lists/all.txt" ;;
+        THREATVIEW_IO_IP)     echo "https://threatview.io/Downloads/IP-High-Confidence-Feed.txt" ;;
+        *)                    echo "" ;;
+    esac
+}
+
+dnsbl_url() {
+    case "$1" in
+        malware)  echo "https://urlhaus.abuse.ch/downloads/hostfile/" ;;
+        phishing) echo "https://phishing.army/download/phishing_army_blocklist.txt" ;;
+        ads)      echo "https://adaway.org/hosts.txt" ;;
+        doh)      echo "https://raw.githubusercontent.com/dibdot/DoH-IP-blocklists/master/doh-domains.txt" ;;
+        gambling) echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts" ;;
+        porn)     echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts" ;;
+        social)   echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts" ;;
+        smart_tv) echo "https://v.firebog.net/hosts/Perflyst-SmartTV.txt" ;;
+        *)        echo "" ;;
+    esac
+}
+
+parse_ip_stream() {
+    local src_key="$1"
+    if [ "${src_key}" = "DSHIELD" ]; then
+        awk '
+            /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+[[:space:]]+[0-9]+/ {
+                ip = $1; pfx = $3 + 0
+                if (pfx >= 8 && pfx <= 32 && ip !~ /^(0|127)\./) print ip "/" pfx
+            }
+        '
+    else
+        awk '
+            {
+                sub(/[#;].*$/, "")
+                gsub(/\r/, "")
+                if (NF < 1) next
+                tok = $1
+                if (tok ~ /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/) {
+                    if (tok ~ /^(0|127)\./) next
+                    print tok
+                }
+            }
+        '
+    fi
+}
+
+write_nft_elements() {
+    local in_file="$1" out_file="$2"
+    if [ ! -s "${in_file}" ]; then
+        : > "${out_file}"
+        return 0
+    fi
+    awk '
+        BEGIN { printf "elements = {\n" }
+        {
+            if (NR > 1) printf ",\n"
+            printf "    %s", $1
+        }
+        END { printf "\n}\n" }
+    ' "${in_file}" > "${out_file}"
+}
+
+cmd_status() {
+    local ipbl_meta='{"entries":0,"updated":"","counts":{}}'
+    local geo_meta='{"entries":0,"updated":"","counts":{}}'
+    local dnsbl_meta='{"domains":0,"updated":"","counts":{}}'
+    [ -s "${IPBL_DIR}/meta.json" ] && ipbl_meta="$(cat "${IPBL_DIR}/meta.json" 2>/dev/null || echo "${ipbl_meta}")"
+    [ -s "${GEO_DIR}/meta.json" ] && geo_meta="$(cat "${GEO_DIR}/meta.json" 2>/dev/null || echo "${geo_meta}")"
+    [ -s "${DNSBL_DIR}/meta.json" ] && dnsbl_meta="$(cat "${DNSBL_DIR}/meta.json" 2>/dev/null || echo "${dnsbl_meta}")"
+    jq -n \
+        --argjson ipblocklist "${ipbl_meta}" \
+        --argjson geoblock "${geo_meta}" \
+        --argjson dnsbl "${dnsbl_meta}" \
+        '{ipblocklist:$ipblocklist,geoblock:$geoblock,dnsbl:$dnsbl}'
+}
+
+cmd_update_ipbl() {
+    local tmp_all tmp_one counts_json="" cfirst=1 failed=0
+    tmp_all="$(mktemp)"
+    tmp_one="$(mktemp)"
+    trap 'rm -f "${tmp_all}" "${tmp_one}"' RETURN
+
+    while IFS= read -r key; do
+        [ -n "${key}" ] || continue
+        local url cnt=0
+        url="$(ipbl_url "${key}")"
+        [ -n "${url}" ] || continue
+        : > "${tmp_one}"
+        if curl -fsSL --max-time 25 -A "R28S-OS/1.0" "${url}" 2>/dev/null | parse_ip_stream "${key}" > "${tmp_one}"; then
+            cnt="$(wc -l < "${tmp_one}" | tr -d ' ')"
+            cat "${tmp_one}" >> "${tmp_all}"
+        else
+            failed=$((failed + 1))
+        fi
+        counts_json="${counts_json}$(jq -cn --arg k "${key}" --argjson c "${cnt}" '{($k):$c}')\n"
+        cfirst=0
+    done < <(jq -r '.security.ipblocklists[]?' "${CFG}" 2>/dev/null || true)
+
+    local counts_obj="{}"
+    if [ "${cfirst}" -eq 0 ]; then
+        counts_obj="$(printf '%b' "${counts_json}" | jq -sc 'add // {}' 2>/dev/null || echo '{}')"
+    fi
+
+    local dedup
+    dedup="$(mktemp)"
+    if [ -s "${tmp_all}" ]; then
+        sort -u "${tmp_all}" | head -n 50000 > "${dedup}"
+    else
+        : > "${dedup}"
+    fi
+    local total
+    total="$(wc -l < "${dedup}" | tr -d ' ')"
+    write_nft_elements "${dedup}" "${IPBL_DIR}/elements.nft"
+    rm -f "${dedup}"
+
+    local now
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    jq -n \
+        --argjson entries "${total}" \
+        --arg updated "${now}" \
+        --argjson failed "${failed}" \
+        --argjson counts "${counts_obj}" \
+        '{entries:$entries,updated:$updated,failed:$failed,counts:$counts}' > "${IPBL_DIR}/meta.json"
+
+    /usr/local/sbin/r28s-fwapply || true
+    echo "IP Blocklists updated: ${total} entries (failed=${failed})"
+}
+
+cmd_update_geo() {
+    local tmp_all tmp_one counts_json="" cfirst=1 failed=0
+    tmp_all="$(mktemp)"
+    tmp_one="$(mktemp)"
+    trap 'rm -f "${tmp_all}" "${tmp_one}"' RETURN
+
+    while IFS= read -r cc; do
+        cc="$(printf '%s' "${cc}" | tr '[:lower:]' '[:upper:]' | tr -d '[:space:]')"
+        [[ "${cc}" =~ ^[A-Z]{2}$ ]] || continue
+        local ccl url cnt=0
+        ccl="$(printf '%s' "${cc}" | tr '[:upper:]' '[:lower:]')"
+        url="https://www.ipdeny.com/ipblocks/data/aggregated/${ccl}-aggregated.zone"
+        : > "${tmp_one}"
+        if curl -fsSL --max-time 25 -A "R28S-OS/1.0" "${url}" 2>/dev/null | parse_ip_stream "GEO" > "${tmp_one}"; then
+            cnt="$(wc -l < "${tmp_one}" | tr -d ' ')"
+            cat "${tmp_one}" >> "${tmp_all}"
+        else
+            failed=$((failed + 1))
+        fi
+        counts_json="${counts_json}$(jq -cn --arg k "${cc}" --argjson c "${cnt}" '{($k):$c}')\n"
+        cfirst=0
+    done < <(jq -r '.security.geoblock_countries[]?' "${CFG}" 2>/dev/null || true)
+
+    local counts_obj="{}"
+    if [ "${cfirst}" -eq 0 ]; then
+        counts_obj="$(printf '%b' "${counts_json}" | jq -sc 'add // {}' 2>/dev/null || echo '{}')"
+    fi
+
+    local dedup
+    dedup="$(mktemp)"
+    if [ -s "${tmp_all}" ]; then
+        sort -u "${tmp_all}" | head -n 60000 > "${dedup}"
+    else
+        : > "${dedup}"
+    fi
+    local total
+    total="$(wc -l < "${dedup}" | tr -d ' ')"
+    write_nft_elements "${dedup}" "${GEO_DIR}/elements.nft"
+    rm -f "${dedup}"
+
+    local now
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    jq -n \
+        --argjson entries "${total}" \
+        --arg updated "${now}" \
+        --argjson failed "${failed}" \
+        --argjson counts "${counts_obj}" \
+        '{entries:$entries,updated:$updated,failed:$failed,counts:$counts}' > "${GEO_DIR}/meta.json"
+
+    /usr/local/sbin/r28s-fwapply || true
+    echo "GeoIP Location Block updated: ${total} CIDRs (failed=${failed})"
+}
+
+cmd_update_dnsbl() {
+    local en
+    en="$(jq -r 'if .security.dnsbl_enabled == true then "true" else "false" end' "${CFG}" 2>/dev/null || echo "false")"
+    local out_conf="/etc/dnsmasq.d/r28s-dnsbl.conf"
+    local now
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+    if [ "${en}" != "true" ]; then
+        rm -f "${out_conf}"
+        jq -n --arg updated "${now}" '{domains:0,updated:$updated,failed:0,counts:{}}' > "${DNSBL_DIR}/meta.json"
+        rc-service dnsmasq restart >/dev/null 2>&1 || true
+        echo "DNSBL disabled and cleared"
+        return 0
+    fi
+
+    local tmp_all tmp_one counts_json="" cfirst=1 failed=0
+    tmp_all="$(mktemp)"
+    tmp_one="$(mktemp)"
+    trap 'rm -f "${tmp_all}" "${tmp_one}"' RETURN
+
+    while IFS= read -r cat; do
+        cat="$(printf '%s' "${cat}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+        [ -n "${cat}" ] || continue
+        local url cnt=0
+        url="$(dnsbl_url "${cat}")"
+        [ -n "${url}" ] || continue
+        : > "${tmp_one}"
+        if curl -fsSL --max-time 25 -A "R28S-OS/1.0" "${url}" 2>/dev/null | awk '
+            {
+                sub(/[#;].*$/, "")
+                gsub(/\r/, "")
+                if (NF == 0) next
+                d = ""
+                if (NF >= 2 && ($1 == "0.0.0.0" || $1 == "127.0.0.1")) d = $2
+                else if (NF == 1) d = $1
+                d = tolower(d)
+                if (d == "" || d == "localhost" || d == "localhost.localdomain" || d == "broadcasthost") next
+                if (d ~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/) print d
+            }
+        ' > "${tmp_one}"; then
+            cnt="$(wc -l < "${tmp_one}" | tr -d ' ')"
+            cat "${tmp_one}" >> "${tmp_all}"
+        else
+            failed=$((failed + 1))
+        fi
+        counts_json="${counts_json}$(jq -cn --arg k "${cat}" --argjson c "${cnt}" '{($k):$c}')\n"
+        cfirst=0
+    done < <(jq -r '.security.dnsbl_categories[]?' "${CFG}" 2>/dev/null || true)
+
+    local counts_obj="{}"
+    if [ "${cfirst}" -eq 0 ]; then
+        counts_obj="$(printf '%b' "${counts_json}" | jq -sc 'add // {}' 2>/dev/null || echo '{}')"
+    fi
+
+    local dedup tmp_conf
+    dedup="$(mktemp)"
+    tmp_conf="$(mktemp)"
+    if [ -s "${tmp_all}" ]; then
+        sort -u "${tmp_all}" | head -n 120000 > "${dedup}"
+    else
+        : > "${dedup}"
+    fi
+    local total
+    total="$(wc -l < "${dedup}" | tr -d ' ')"
+    {
+        echo "# Generated by r28s-secfeeds (IPFire DNSBL categories)"
+        awk '{ printf "address=/%s/\n", $1 }' "${dedup}"
+    } > "${tmp_conf}"
+    rm -f "${dedup}"
+
+    mv -f "${tmp_conf}" "${out_conf}"
+    if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/dev/null 2>&1; then
+        rm -f "${out_conf}"
+        total=0
+    fi
+    rc-service dnsmasq restart >/dev/null 2>&1 || true
+
+    jq -n \
+        --argjson domains "${total}" \
+        --arg updated "${now}" \
+        --argjson failed "${failed}" \
+        --argjson counts "${counts_obj}" \
+        '{domains:$domains,updated:$updated,failed:$failed,counts:$counts}' > "${DNSBL_DIR}/meta.json"
+    echo "DNSBL updated: ${total} domains (failed=${failed})"
+}
+
+case "${CMD}" in
+    status)       cmd_status ;;
+    update-ipbl)  cmd_update_ipbl ;;
+    update-geo)   cmd_update_geo ;;
+    update-dnsbl) cmd_update_dnsbl ;;
+    update-all)
+        cmd_update_ipbl
+        cmd_update_geo
+        cmd_update_dnsbl
+        ;;
+    *)
+        echo "Usage: $0 {status|update-ipbl|update-geo|update-dnsbl|update-all}" >&2
+        exit 1
+        ;;
+esac

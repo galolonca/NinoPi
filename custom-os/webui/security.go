@@ -22,47 +22,111 @@ var (
 	reSecCounter = regexp.MustCompile(`packets\s+(\d+).*?comment\s+"(sec_[a-z_]+)"`)
 	reAutobanSet = regexp.MustCompile(`set\s+autoban_v4\s*\{[\s\S]*?elements\s*=\s*\{([\s\S]*?)\}`)
 	reIPv4Token  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	reCountryCC  = regexp.MustCompile(`^[A-Z]{2}$`)
+
+	validIPFireBlocklists = map[string]bool{
+		"EMERGING_FWRULE":      true,
+		"EMERGING_COMPROMISED": true,
+		"SPAMHAUS_DROP":        true,
+		"DSHIELD":              true,
+		"FEODO_RECOMMENDED":    true,
+		"CIARMY":               true,
+		"TOR_ALL":              true,
+		"TOR_EXIT":             true,
+		"BOGON":                true,
+		"BOGON_FULL":           true,
+		"SHODAN":               true,
+		"BLOCKLIST_DE":         true,
+		"THREATVIEW_IO_IP":     true,
+	}
+
+	validDNSBLCategories = map[string]bool{
+		"malware":  true,
+		"phishing": true,
+		"ads":      true,
+		"doh":      true,
+		"gambling": true,
+		"porn":     true,
+		"social":   true,
+		"smart_tv": true,
+	}
 )
 
 type SecurityConfig struct {
-	IDSEnabled        bool     `json:"ids_enabled"`
-	SynFloodProtect   bool     `json:"syn_flood_protect"`
-	SynRateLimit      int      `json:"syn_rate_limit"`
-	PortscanProtect   bool     `json:"portscan_protect"`
-	InvalidDrop       bool     `json:"invalid_drop"`
-	ICMPStealthWAN    bool     `json:"icmp_stealth_wan"`
-	ICMPRateLimit     int      `json:"icmp_rate_limit"`
-	BruteforceProtect bool     `json:"bruteforce_protect"`
-	SSHRateLimit      int      `json:"ssh_rate_limit"`
-	WebUIMaxAttempts  int      `json:"webui_max_attempts"`
-	BanDurationMin    int      `json:"ban_duration_min"`
-	WANSSHAllow       bool     `json:"wan_ssh_allow"`
-	WANWebUIRFC1918   bool     `json:"wan_webui_rfc1918"`
-	LogBlocked        bool     `json:"log_blocked"`
-	StrictRPFilter    bool     `json:"strict_rp_filter"`
-	Blacklist         []string `json:"blacklist"`
-	Whitelist         []string `json:"whitelist"`
+	IDSEnabled         bool     `json:"ids_enabled"`
+	IDSMode            string   `json:"ids_mode"`
+	FWInputAction      string   `json:"fw_input_action"`
+	FWForwardAction    string   `json:"fw_forward_action"`
+	FWOutgoingMode     string   `json:"fw_outgoing_mode"`
+	SynFloodProtect    bool     `json:"syn_flood_protect"`
+	SynRateLimit       int      `json:"syn_rate_limit"`
+	PortscanProtect    bool     `json:"portscan_protect"`
+	InvalidDrop        bool     `json:"invalid_drop"`
+	DropNewNotSyn      bool     `json:"drop_new_not_syn"`
+	DropSambaWAN       bool     `json:"drop_samba_wan"`
+	ICMPStealthWAN     bool     `json:"icmp_stealth_wan"`
+	ICMPRateLimit      int      `json:"icmp_rate_limit"`
+	BruteforceProtect  bool     `json:"bruteforce_protect"`
+	SSHRateLimit       int      `json:"ssh_rate_limit"`
+	WebUIMaxAttempts   int      `json:"webui_max_attempts"`
+	BanDurationMin     int      `json:"ban_duration_min"`
+	WANSSHAllow        bool     `json:"wan_ssh_allow"`
+	WANWebUIRFC1918    bool     `json:"wan_webui_rfc1918"`
+	LogBlocked         bool     `json:"log_blocked"`
+	LogDropInput       bool     `json:"log_drop_input"`
+	LogDropHostile     bool     `json:"log_drop_hostile"`
+	StrictRPFilter     bool     `json:"strict_rp_filter"`
+	IPBlocklistEnabled bool     `json:"ipblocklist_enabled"`
+	IPBlocklists       []string `json:"ipblocklists"`
+	GeoblockEnabled    bool     `json:"geoblock_enabled"`
+	GeoblockMode       string   `json:"geoblock_mode"`
+	GeoblockOutbound   bool     `json:"geoblock_outbound"`
+	GeoblockCountries  []string `json:"geoblock_countries"`
+	DNSBLEnabled       bool     `json:"dnsbl_enabled"`
+	DNSBLCategories    []string `json:"dnsbl_categories"`
+	DNSRebindProtect   bool     `json:"dns_rebind_protect"`
+	DNSForceLAN        bool     `json:"dns_force_lan"`
+	Blacklist          []string `json:"blacklist"`
+	Whitelist          []string `json:"whitelist"`
 }
 
 func defaultSecurityConfig() SecurityConfig {
 	return SecurityConfig{
-		IDSEnabled:        true,
-		SynFloodProtect:   true,
-		SynRateLimit:      40,
-		PortscanProtect:   true,
-		InvalidDrop:       true,
-		ICMPStealthWAN:    false,
-		ICMPRateLimit:     10,
-		BruteforceProtect: true,
-		SSHRateLimit:      5,
-		WebUIMaxAttempts:  5,
-		BanDurationMin:    30,
-		WANSSHAllow:       false,
-		WANWebUIRFC1918:   true,
-		LogBlocked:        true,
-		StrictRPFilter:    true,
-		Blacklist:         []string{},
-		Whitelist:         []string{"192.168.10.0/24", "127.0.0.1"},
+		IDSEnabled:         true,
+		IDSMode:            "ips",
+		FWInputAction:      "drop",
+		FWForwardAction:    "drop",
+		FWOutgoingMode:     "allowed",
+		SynFloodProtect:    true,
+		SynRateLimit:       40,
+		PortscanProtect:    true,
+		InvalidDrop:        true,
+		DropNewNotSyn:      true,
+		DropSambaWAN:       true,
+		ICMPStealthWAN:     false,
+		ICMPRateLimit:      10,
+		BruteforceProtect:  true,
+		SSHRateLimit:       5,
+		WebUIMaxAttempts:   5,
+		BanDurationMin:     30,
+		WANSSHAllow:        false,
+		WANWebUIRFC1918:    true,
+		LogBlocked:         true,
+		LogDropInput:       false,
+		LogDropHostile:     true,
+		StrictRPFilter:     true,
+		IPBlocklistEnabled: false,
+		IPBlocklists:       []string{"SPAMHAUS_DROP", "FEODO_RECOMMENDED", "DSHIELD"},
+		GeoblockEnabled:    false,
+		GeoblockMode:       "block",
+		GeoblockOutbound:   false,
+		GeoblockCountries:  []string{},
+		DNSBLEnabled:       false,
+		DNSBLCategories:    []string{"malware", "phishing"},
+		DNSRebindProtect:   true,
+		DNSForceLAN:        false,
+		Blacklist:          []string{},
+		Whitelist:          []string{"192.168.10.0/24", "127.0.0.1"},
 	}
 }
 
@@ -123,18 +187,6 @@ func appendSecurityLog(tag, msg string) {
 	_, _ = f.WriteString(line)
 }
 
-func (s *Server) readConfigMap() map[string]any {
-	b, err := os.ReadFile(s.cfgPath)
-	if err != nil {
-		b, err = os.ReadFile("/etc/r28s/config.default.json")
-	}
-	cfg := make(map[string]any)
-	if err == nil {
-		_ = json.Unmarshal(b, &cfg)
-	}
-	return cfg
-}
-
 func (s *Server) writeConfigMap(cfg map[string]any) error {
 	if err := os.MkdirAll(filepath.Dir(s.cfgPath), 0700); err != nil {
 		return err
@@ -176,6 +228,30 @@ func (s *Server) getSecurityConfig() SecurityConfig {
 	}
 	if sc.BanDurationMin <= 0 {
 		sc.BanDurationMin = 30
+	}
+	if sc.IDSMode != "ips" && sc.IDSMode != "ids" {
+		sc.IDSMode = "ips"
+	}
+	if sc.FWInputAction != "drop" && sc.FWInputAction != "reject" {
+		sc.FWInputAction = "drop"
+	}
+	if sc.FWForwardAction != "drop" && sc.FWForwardAction != "reject" {
+		sc.FWForwardAction = "drop"
+	}
+	if sc.FWOutgoingMode != "allowed" && sc.FWOutgoingMode != "blocked" {
+		sc.FWOutgoingMode = "allowed"
+	}
+	if sc.GeoblockMode != "block" && sc.GeoblockMode != "allow" {
+		sc.GeoblockMode = "block"
+	}
+	if sc.IPBlocklists == nil {
+		sc.IPBlocklists = []string{}
+	}
+	if sc.GeoblockCountries == nil {
+		sc.GeoblockCountries = []string{}
+	}
+	if sc.DNSBLCategories == nil {
+		sc.DNSBLCategories = []string{}
 	}
 	if sc.Blacklist == nil {
 		sc.Blacklist = []string{}
@@ -322,6 +398,10 @@ func (s *Server) buildSecurityStatus() map[string]any {
 		"sec_portscan":  0,
 		"sec_synflood":  0,
 		"sec_ssh_brute": 0,
+		"sec_ipbl":      0,
+		"sec_geoblock":  0,
+		"sec_smb":       0,
+		"sec_newnotsyn": 0,
 	}
 	autobanSet := make(map[string]bool)
 	for _, ip := range s.listLoginLockouts() {
@@ -367,23 +447,27 @@ func (s *Server) buildSecurityStatus() map[string]any {
 		"bruteforce_active":  sc.BruteforceProtect,
 		"wifi_strong_sec":    !wifiEn || (wifiSec != "open"),
 		"adblock_active":     adblockEn,
+		"ipbl_active":        sc.IPBlocklistEnabled && len(sc.IPBlocklists) > 0,
+		"geoblock_active":    sc.GeoblockEnabled && len(sc.GeoblockCountries) > 0,
+		"dnsbl_active":       sc.DNSBLEnabled && len(sc.DNSBLCategories) > 0,
+		"dns_rebind_active":  sc.DNSRebindProtect,
 	}
 
 	score := 0
 	if !defPass {
-		score += 20
+		score += 15
 	}
 	if !rootEmpty {
 		score += 15
 	}
 	if audit["wan_ssh_closed"] {
-		score += 15
-	}
-	if audit["wan_webui_closed"] {
 		score += 10
 	}
+	if audit["wan_webui_closed"] {
+		score += 5
+	}
 	if audit["ids_active"] {
-		score += 20
+		score += 15
 	}
 	if audit["bruteforce_active"] {
 		score += 10
@@ -391,8 +475,29 @@ func (s *Server) buildSecurityStatus() map[string]any {
 	if audit["wifi_strong_sec"] {
 		score += 5
 	}
-	if audit["adblock_active"] {
+	if audit["adblock_active"] || audit["dnsbl_active"] {
+		score += 10
+	}
+	if audit["ipbl_active"] {
+		score += 10
+	}
+	if audit["geoblock_active"] {
 		score += 5
+	}
+	if score > 100 {
+		score = 100
+	}
+
+	feeds := map[string]any{
+		"ipblocklist": map[string]any{"entries": 0, "updated": "", "counts": map[string]any{}},
+		"geoblock":    map[string]any{"entries": 0, "updated": "", "counts": map[string]any{}},
+		"dnsbl":       map[string]any{"domains": 0, "updated": "", "counts": map[string]any{}},
+	}
+	if fOut, err := runCmdStdout(5*time.Second, "/usr/local/sbin/r28s-secfeeds", "status"); err == nil {
+		var parsed map[string]any
+		if json.Unmarshal(fOut, &parsed) == nil && len(parsed) > 0 {
+			feeds = parsed
+		}
 	}
 
 	sshRunning := false
@@ -431,6 +536,7 @@ func (s *Server) buildSecurityStatus() map[string]any {
 		"autoban":        autoban,
 		"blacklist":      sc.Blacklist,
 		"counters":       counters,
+		"feeds":          feeds,
 		"ssh_running":    sshRunning,
 		"ssh_empty_pass": rootEmpty,
 		"events":         strings.Join(events, "\n"),
@@ -467,6 +573,82 @@ func (s *Server) handleSecurityConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Длительность бана: 1–10080 мин"})
 		return
 	}
+	if sc.IDSMode == "" {
+		sc.IDSMode = "ips"
+	}
+	if sc.IDSMode != "ips" && sc.IDSMode != "ids" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный режим IPS/IDS"})
+		return
+	}
+	if sc.FWInputAction == "" {
+		sc.FWInputAction = "drop"
+	}
+	if sc.FWInputAction != "drop" && sc.FWInputAction != "reject" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректная политика INPUT"})
+		return
+	}
+	if sc.FWForwardAction == "" {
+		sc.FWForwardAction = "drop"
+	}
+	if sc.FWForwardAction != "drop" && sc.FWForwardAction != "reject" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректная политика FORWARD"})
+		return
+	}
+	if sc.FWOutgoingMode == "" {
+		sc.FWOutgoingMode = "allowed"
+	}
+	if sc.FWOutgoingMode != "allowed" && sc.FWOutgoingMode != "blocked" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректная политика OUTGOING"})
+		return
+	}
+	if sc.GeoblockMode == "" {
+		sc.GeoblockMode = "block"
+	}
+	if sc.GeoblockMode != "block" && sc.GeoblockMode != "allow" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный режим геоблокировки"})
+		return
+	}
+
+	cleanBL := make([]string, 0, len(sc.IPBlocklists))
+	seenBL := map[string]bool{}
+	for _, k := range sc.IPBlocklists {
+		u := strings.ToUpper(strings.TrimSpace(k))
+		if validIPFireBlocklists[u] && !seenBL[u] {
+			seenBL[u] = true
+			cleanBL = append(cleanBL, u)
+		}
+	}
+	sc.IPBlocklists = cleanBL
+
+	cleanCC := make([]string, 0, len(sc.GeoblockCountries))
+	seenCC := map[string]bool{}
+	for _, c := range sc.GeoblockCountries {
+		u := strings.ToUpper(strings.TrimSpace(c))
+		if u == "" {
+			continue
+		}
+		if !reCountryCC.MatchString(u) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный код страны: " + c})
+			return
+		}
+		if !seenCC[u] {
+			seenCC[u] = true
+			cleanCC = append(cleanCC, u)
+		}
+	}
+	sc.GeoblockCountries = cleanCC
+
+	cleanDNSBL := make([]string, 0, len(sc.DNSBLCategories))
+	seenDNSBL := map[string]bool{}
+	for _, c := range sc.DNSBLCategories {
+		l := strings.ToLower(strings.TrimSpace(c))
+		if validDNSBLCategories[l] && !seenDNSBL[l] {
+			seenDNSBL[l] = true
+			cleanDNSBL = append(cleanDNSBL, l)
+		}
+	}
+	sc.DNSBLCategories = cleanDNSBL
+
 	bl, err := sanitizeCIDRList(sc.Blacklist)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -480,6 +662,7 @@ func (s *Server) handleSecurityConfig(w http.ResponseWriter, r *http.Request) {
 	sc.Blacklist = bl
 	sc.Whitelist = wl
 
+	prev := s.getSecurityConfig()
 	cfg := s.readConfigMap()
 	cfg["security"] = sc
 	if err := s.writeConfigMap(cfg); err != nil {
@@ -487,7 +670,33 @@ func (s *Server) handleSecurityConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := runCmd(20*time.Second, "/usr/local/sbin/r28s-fwapply")
+	if prev.DNSRebindProtect != sc.DNSRebindProtect {
+		_, _ = runCmd(25*time.Second, "/usr/local/sbin/r28s-netapply")
+	}
 	appendSecurityLog("CONFIG", "Security policy updated and firewall reloaded")
+	resp := s.buildSecurityStatus()
+	if err != nil {
+		resp["warning"] = strings.TrimSpace(string(out))
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleSecurityFeeds(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	switch req.Action {
+	case "update-ipbl", "update-geo", "update-dnsbl", "update-all":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown feed action"})
+		return
+	}
+	out, err := runCmd(120*time.Second, "/usr/local/sbin/r28s-secfeeds", req.Action)
+	appendSecurityLog("FEEDS", fmt.Sprintf("Action %s executed (err=%v)", req.Action, err))
 	resp := s.buildSecurityStatus()
 	if err != nil {
 		resp["warning"] = strings.TrimSpace(string(out))

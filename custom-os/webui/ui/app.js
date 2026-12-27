@@ -14,6 +14,48 @@ let advRules = [];
 let advSel = -1;
 let wifiMacList = [];
 let lastSec = null;
+let selIpbl = [];
+let selGeo = [];
+let selDnsbl = [];
+
+const IPFIRE_IPBL_SOURCES = [
+  { key: "EMERGING_FWRULE", name: "Emerging Threats Blocklist", cat: "composite", desc: "Сводный список вредоносных IP/подсетей (включает DROP/Feodo/DShield)" },
+  { key: "EMERGING_COMPROMISED", name: "Emerging Threats Compromised", cat: "attacker", desc: "Скомпрометированные хосты и ботнеты" },
+  { key: "SPAMHAUS_DROP", name: "Spamhaus DROP", cat: "reputation", desc: "Сети киберпреступников (Don't Route or Peer)" },
+  { key: "DSHIELD", name: "DShield.org Recommended", cat: "attacker", desc: "ТОП-20 атакующих подсетей по данным SANS ISC" },
+  { key: "FEODO_RECOMMENDED", name: "Feodo Tracker (abuse.ch)", cat: "c&c", desc: "Командные серверы троянов и ботнетов" },
+  { key: "CIARMY", name: "CINS Army List", cat: "reputation", desc: "IP с плохой репутацией по данным сенсоров CINS" },
+  { key: "TOR_ALL", name: "Known Tor Nodes", cat: "application", desc: "Все известные узлы сети Tor" },
+  { key: "TOR_EXIT", name: "Known Tor Exit Nodes", cat: "application", desc: "Выходные ноды сети Tor" },
+  { key: "BOGON", name: "Team Cymru Bogons", cat: "invalid", desc: "Немаршрутизируемые/поддельные IP-диапазоны" },
+  { key: "BOGON_FULL", name: "Full Bogus Address List", cat: "invalid", desc: "Расширенный список нераспределённых подсетей IPv4" },
+  { key: "SHODAN", name: "ISC Shodan Scanners", cat: "scanner", desc: "Известные сканеры Shodan" },
+  { key: "BLOCKLIST_DE", name: "Blocklist.de All Attacks", cat: "attacker", desc: "IP, замеченные в SSH/FTP/HTTP брутфорсе" },
+  { key: "THREATVIEW_IO_IP", name: "Threatview.io High Confidence", cat: "reputation", desc: "Вредоносные IP с высокой достоверностью" },
+];
+
+const IPFIRE_DNSBL_CATS = [
+  { key: "malware", name: "Malware", desc: "Домены распространения вредоносного ПО (URLhaus)" },
+  { key: "phishing", name: "Phishing", desc: "Фишинговые и мошеннические сайты" },
+  { key: "ads", name: "Advertising", desc: "Реклама и трекеры (AdAway)" },
+  { key: "doh", name: "DNS-over-HTTPS", desc: "Публичные DoH-резолверы (обход DNS-фильтра)" },
+  { key: "gambling", name: "Gambling", desc: "Азартные игры и ставки" },
+  { key: "porn", name: "Pornography", desc: "Контент для взрослых" },
+  { key: "social", name: "Social Networks", desc: "Социальные сети" },
+  { key: "smart_tv", name: "Smart TV", desc: "Телеметрия и слежка Smart TV" },
+];
+
+const IPFIRE_GEO_COUNTRIES = [
+  ["CN", "Китай (CN)"], ["US", "США (US)"], ["RU", "Россия (RU)"], ["DE", "Германия (DE)"],
+  ["NL", "Нидерланды (NL)"], ["FR", "Франция (FR)"], ["GB", "Великобритания (GB)"], ["IN", "Индия (IN)"],
+  ["BR", "Бразилия (BR)"], ["IR", "Иран (IR)"], ["KP", "КНДР (KP)"], ["TR", "Турция (TR)"],
+  ["VN", "Вьетнам (VN)"], ["ID", "Индонезия (ID)"], ["KR", "Южная Корея (KR)"], ["JP", "Япония (JP)"],
+  ["HK", "Гонконг (HK)"], ["SG", "Сингапур (SG)"], ["TW", "Тайвань (TW)"], ["UA", "Украина (UA)"],
+  ["BY", "Беларусь (BY)"], ["KZ", "Казахстан (KZ)"], ["PL", "Польша (PL)"], ["RO", "Румыния (RO)"],
+  ["BG", "Болгария (BG)"], ["CZ", "Чехия (CZ)"], ["ES", "Испания (ES)"], ["IT", "Италия (IT)"],
+  ["SE", "Швеция (SE)"], ["FI", "Финляндия (FI)"], ["CA", "Канада (CA)"], ["AU", "Австралия (AU)"],
+  ["PK", "Пакистан (PK)"], ["NG", "Нигерия (NG)"], ["EG", "Египет (EG)"], ["MX", "Мексика (MX)"],
+];
 
 const BUILTIN_ZAPRET_STRATS = [
   { id: "general", name: "general", desc: "Базовая универсальная стратегия DPI-обхода", args: "--filter-tcp=443 --dpi-desync=fake,split2" },
@@ -1071,9 +1113,109 @@ async function runWiFiScan() {
   }
 }
 
+function renderIpblTable(feeds) {
+  const tb = $("tbl-sec-ipbl");
+  if (!tb) return;
+  const counts = (feeds && feeds.ipblocklist && feeds.ipblocklist.counts) || {};
+  tb.innerHTML = IPFIRE_IPBL_SOURCES.map((s) => {
+    const chk = selIpbl.includes(s.key) ? "checked" : "";
+    const c = counts[s.key] != null ? counts[s.key] : "—";
+    return `<tr><td><input type="checkbox" data-ipbl="${esc(s.key)}" ${chk} /></td><td><strong>${esc(s.name)}</strong><div class="muted small"><code>${esc(s.key)}</code></div></td><td><span class="cat-pill">${esc(s.cat)}</span></td><td class="muted small">${esc(s.desc)}</td><td>${esc(c)}</td></tr>`;
+  }).join("");
+  tb.querySelectorAll("[data-ipbl]").forEach((el) => {
+    el.onchange = () => {
+      const k = el.dataset.ipbl;
+      if (el.checked) { if (!selIpbl.includes(k)) selIpbl.push(k); }
+      else selIpbl = selIpbl.filter((x) => x !== k);
+    };
+  });
+}
+
+function renderDnsblTable(feeds) {
+  const tb = $("tbl-sec-dnsbl");
+  if (!tb) return;
+  const counts = (feeds && feeds.dnsbl && feeds.dnsbl.counts) || {};
+  tb.innerHTML = IPFIRE_DNSBL_CATS.map((c) => {
+    const chk = selDnsbl.includes(c.key) ? "checked" : "";
+    const n = counts[c.key] != null ? counts[c.key] : "—";
+    return `<tr><td><input type="checkbox" data-dnsbl="${esc(c.key)}" ${chk} /></td><td><strong>${esc(c.name)}</strong></td><td class="muted small">${esc(c.desc)}</td><td>${esc(n)}</td></tr>`;
+  }).join("");
+  tb.querySelectorAll("[data-dnsbl]").forEach((el) => {
+    el.onchange = () => {
+      const k = el.dataset.dnsbl;
+      if (el.checked) { if (!selDnsbl.includes(k)) selDnsbl.push(k); }
+      else selDnsbl = selDnsbl.filter((x) => x !== k);
+    };
+  });
+}
+
+function renderGeoGrid() {
+  const box = $("sec-geo-grid");
+  if (!box) return;
+  const q = ($("sec-geo-search") && $("sec-geo-search").value || "").trim().toLowerCase();
+  const list = IPFIRE_GEO_COUNTRIES.filter(([cc, label]) => !q || cc.toLowerCase().includes(q) || label.toLowerCase().includes(q));
+  box.innerHTML = list.map(([cc, label]) => {
+    const chk = selGeo.includes(cc) ? "checked" : "";
+    return `<label class="geo-item"><input type="checkbox" data-geo="${esc(cc)}" ${chk} /><span>${esc(label)}</span></label>`;
+  }).join("");
+  box.querySelectorAll("[data-geo]").forEach((el) => {
+    el.onchange = () => {
+      const cc = el.dataset.geo;
+      if (el.checked) { if (!selGeo.includes(cc)) selGeo.push(cc); }
+      else selGeo = selGeo.filter((x) => x !== cc);
+    };
+  });
+}
+
+function collectSecurityForm() {
+  const wl = $("sec-whitelist").value.split(",").map((s) => s.trim()).filter(Boolean);
+  return {
+    ids_enabled: $("sec-ids-en").checked,
+    ids_mode: $("sec-ids-mode").value,
+    fw_input_action: $("sec-fw-in").value,
+    fw_forward_action: $("sec-fw-fwd").value,
+    fw_outgoing_mode: $("sec-fw-out").value,
+    syn_flood_protect: $("sec-syn-prot").checked,
+    syn_rate_limit: Number($("sec-syn-limit").value) || 40,
+    portscan_protect: $("sec-portscan").checked,
+    invalid_drop: $("sec-invalid").checked,
+    drop_new_not_syn: $("sec-newnotsyn").checked,
+    drop_samba_wan: $("sec-samba").checked,
+    icmp_stealth_wan: $("sec-icmp-stealth").checked,
+    icmp_rate_limit: Number($("sec-icmp-limit").value) || 10,
+    bruteforce_protect: $("sec-brute").checked,
+    ssh_rate_limit: Number($("sec-ssh-limit").value) || 5,
+    webui_max_attempts: Number($("sec-webui-max").value) || 5,
+    ban_duration_min: Number($("sec-ban-min").value) || 30,
+    wan_ssh_allow: $("sec-wan-ssh").checked,
+    wan_webui_rfc1918: $("sec-wan-webui").checked,
+    log_blocked: $("sec-log").checked,
+    log_drop_input: $("sec-log-in").checked,
+    log_drop_hostile: $("sec-log-hostile").checked,
+    strict_rp_filter: $("sec-rpf").checked,
+    ipblocklist_enabled: $("sec-ipbl-en").checked,
+    ipblocklists: selIpbl,
+    geoblock_enabled: $("sec-geo-en").checked,
+    geoblock_mode: $("sec-geo-mode").value,
+    geoblock_outbound: $("sec-geo-out").checked,
+    geoblock_countries: selGeo,
+    dnsbl_enabled: $("sec-dnsbl-en").checked,
+    dnsbl_categories: selDnsbl,
+    dns_rebind_protect: $("sec-dns-rebind").checked,
+    dns_force_lan: $("sec-dns-force").checked,
+    blacklist: (lastSec && Array.isArray(lastSec.blacklist)) ? lastSec.blacklist : [],
+    whitelist: wl,
+  };
+}
+
 function renderSecurity(d) {
   lastSec = d;
   const sc = d.config || {};
+  const feeds = d.feeds || {};
+  selIpbl = Array.isArray(sc.ipblocklists) ? [...sc.ipblocklists] : [];
+  selGeo = Array.isArray(sc.geoblock_countries) ? [...sc.geoblock_countries] : [];
+  selDnsbl = Array.isArray(sc.dnsbl_categories) ? [...sc.dnsbl_categories] : [];
+
   const score = Number(d.audit_score || 0);
   $("sec-score-val").textContent = `${score}%`;
   const bar = $("bar-sec-score");
@@ -1084,8 +1226,12 @@ function renderSecurity(d) {
   const cntLabels = [
     ["sec_blacklist", "Чёрный список"],
     ["sec_autoban", "Автобан"],
+    ["sec_ipbl", "IP-блоклисты"],
+    ["sec_geoblock", "GeoIP"],
     ["sec_portscan", "Скан портов"],
     ["sec_synflood", "SYN-flood"],
+    ["sec_smb", "SMB/MS"],
+    ["sec_newnotsyn", "New!SYN"],
     ["sec_invalid", "Invalid"],
     ["sec_ssh_brute", "SSH брутфорс"],
   ];
@@ -1099,22 +1245,32 @@ function renderSecurity(d) {
     { lbl: "Пароль root SSH", ok: !a.root_empty_pass, txt: a.root_empty_pass ? "без пароля!" : "установлен", warn: !!a.root_empty_pass },
     { lbl: "SSH на WAN", ok: !!a.wan_ssh_closed, txt: a.wan_ssh_closed ? "закрыт" : "открыт" },
     { lbl: "WebUI на WAN", ok: !!a.wan_webui_closed, txt: a.wan_webui_closed ? "закрыт" : "RFC1918", warn: !a.wan_webui_closed },
-    { lbl: "IPS / Anti-DDoS", ok: !!a.ids_active, txt: a.ids_active ? "активен" : "частично" },
+    { lbl: "IPS / Anti-DDoS", ok: !!a.ids_active, txt: a.ids_active ? (sc.ids_mode === "ids" ? "IDS (лог)" : "IPS (блок)") : "частично" },
     { lbl: "Анти-брутфорс", ok: !!a.bruteforce_active, txt: a.bruteforce_active ? "активен" : "выкл." },
+    { lbl: "IP-блоклисты IPFire", ok: !!a.ipbl_active, txt: a.ipbl_active ? `${selIpbl.length} списков` : "выкл.", warn: !a.ipbl_active },
+    { lbl: "GeoIP Location Block", ok: !!a.geoblock_active, txt: a.geoblock_active ? `${selGeo.length} стран` : "выкл.", warn: !a.geoblock_active },
+    { lbl: "DNSBL + Rebind", ok: !!a.dnsbl_active && !!a.dns_rebind_active, txt: a.dnsbl_active ? `${selDnsbl.length} катег.` : (a.dns_rebind_active ? "только rebind" : "выкл."), warn: !a.dnsbl_active },
     { lbl: "Защита Wi-Fi", ok: !!a.wifi_strong_sec, txt: a.wifi_strong_sec ? "OK" : "открытый!" },
-    { lbl: "DNS AdBlock", ok: !!a.adblock_active, txt: a.adblock_active ? "вкл." : "выкл.", warn: !a.adblock_active },
   ];
   $("sec-audit-grid").innerHTML = items.map((it) =>
     `<div class="sec-audit-item ${it.ok ? "ok" : (it.warn ? "warn" : "bad")}"><span>${esc(it.lbl)}</span><strong>${esc(it.txt)}</strong></div>`
   ).join("");
 
+  $("sec-ids-mode").value = sc.ids_mode || "ips";
+  $("sec-fw-in").value = sc.fw_input_action || "drop";
+  $("sec-fw-fwd").value = sc.fw_forward_action || "drop";
+  $("sec-fw-out").value = sc.fw_outgoing_mode || "allowed";
   $("sec-ids-en").checked = sc.ids_enabled !== false;
   $("sec-syn-prot").checked = sc.syn_flood_protect !== false;
   $("sec-portscan").checked = sc.portscan_protect !== false;
   $("sec-invalid").checked = sc.invalid_drop !== false;
+  $("sec-newnotsyn").checked = sc.drop_new_not_syn !== false;
+  $("sec-samba").checked = sc.drop_samba_wan !== false;
   $("sec-icmp-stealth").checked = !!sc.icmp_stealth_wan;
   $("sec-rpf").checked = sc.strict_rp_filter !== false;
   $("sec-log").checked = sc.log_blocked !== false;
+  $("sec-log-in").checked = !!sc.log_drop_input;
+  $("sec-log-hostile").checked = sc.log_drop_hostile !== false;
   $("sec-syn-limit").value = sc.syn_rate_limit || 40;
   $("sec-icmp-limit").value = sc.icmp_rate_limit || 10;
 
@@ -1125,6 +1281,25 @@ function renderSecurity(d) {
   $("sec-ssh-limit").value = sc.ssh_rate_limit || 5;
   $("sec-ban-min").value = sc.ban_duration_min || 30;
   $("sec-whitelist").value = (sc.whitelist || []).join(", ");
+
+  $("sec-ipbl-en").checked = !!sc.ipblocklist_enabled;
+  $("sec-geo-en").checked = !!sc.geoblock_enabled;
+  $("sec-geo-mode").value = sc.geoblock_mode || "block";
+  $("sec-geo-out").checked = !!sc.geoblock_outbound;
+  $("sec-dnsbl-en").checked = !!sc.dnsbl_enabled;
+  $("sec-dns-rebind").checked = sc.dns_rebind_protect !== false;
+  $("sec-dns-force").checked = !!sc.dns_force_lan;
+
+  const ipblM = feeds.ipblocklist || {};
+  $("sec-ipbl-meta").textContent = `${ipblM.entries || 0} записей${ipblM.updated ? " • " + ipblM.updated.slice(0, 16).replace("T", " ") : ""}`;
+  const geoM = feeds.geoblock || {};
+  $("sec-geo-meta").textContent = `${geoM.entries || 0} подсетей${geoM.updated ? " • " + geoM.updated.slice(0, 16).replace("T", " ") : ""}`;
+  const dnsM = feeds.dnsbl || {};
+  $("sec-dnsbl-meta").textContent = `${dnsM.domains || 0} доменов${dnsM.updated ? " • " + dnsM.updated.slice(0, 16).replace("T", " ") : ""}`;
+
+  renderIpblTable(feeds);
+  renderDnsblTable(feeds);
+  renderGeoGrid();
 
   const sshB = $("sec-ssh-badge");
   sshB.textContent = (d.ssh_running ? "включён" : "выключен") + (d.ssh_empty_pass ? " • без пароля" : " • с паролем");
@@ -1607,31 +1782,40 @@ document.addEventListener("DOMContentLoaded", async () => {
     renderWiFiMacList();
   };
 
-  // Security / Anti-Hacking controls
+  // Security / Anti-Hacking (IPFire-style tabs & feeds)
+  document.querySelectorAll(".sec-sub-btn").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll(".sec-sub-btn").forEach((x) => x.classList.toggle("active", x === b));
+      document.querySelectorAll(".secsub").forEach((p) => p.classList.toggle("active", p.id === "secsub-" + b.dataset.secsub));
+    };
+  });
+  $("sec-geo-search").oninput = renderGeoGrid;
+  $("btn-sec-ipbl-rec").onclick = () => {
+    selIpbl = ["SPAMHAUS_DROP", "FEODO_RECOMMENDED", "DSHIELD", "BOGON", "BLOCKLIST_DE"];
+    $("sec-ipbl-en").checked = true;
+    renderIpblTable(lastSec && lastSec.feeds);
+  };
+  $("btn-sec-ipbl-none").onclick = () => { selIpbl = []; renderIpblTable(lastSec && lastSec.feeds); };
+  $("btn-sec-geo-all").onclick = () => { selGeo = IPFIRE_GEO_COUNTRIES.map(([cc]) => cc); renderGeoGrid(); };
+  $("btn-sec-geo-none").onclick = () => { selGeo = []; renderGeoGrid(); };
+
+  const saveAndUpdateFeed = (action, label) => async () => {
+    toast(`Сохранение и обновление: ${label}...`);
+    try {
+      await api("/api/security/config", { method: "POST", body: collectSecurityForm() });
+      const r = await api("/api/security/feeds", { method: "POST", body: { action } });
+      renderSecurity(r);
+      toast(r.warning ? "Обновлено с предупреждением: " + r.warning : `Готово: ${label}`);
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-sec-upd-ipbl").onclick = saveAndUpdateFeed("update-ipbl", "IP-блоклисты");
+  $("btn-sec-upd-geo").onclick = saveAndUpdateFeed("update-geo", "GeoIP базы");
+  $("btn-sec-upd-dnsbl").onclick = saveAndUpdateFeed("update-dnsbl", "DNSBL базы");
+
   $("btn-sec-refresh").onclick = loadSecurity;
   $("btn-sec-save").onclick = async () => {
-    const wl = $("sec-whitelist").value.split(",").map((s) => s.trim()).filter(Boolean);
-    const body = {
-      ids_enabled: $("sec-ids-en").checked,
-      syn_flood_protect: $("sec-syn-prot").checked,
-      syn_rate_limit: Number($("sec-syn-limit").value) || 40,
-      portscan_protect: $("sec-portscan").checked,
-      invalid_drop: $("sec-invalid").checked,
-      icmp_stealth_wan: $("sec-icmp-stealth").checked,
-      icmp_rate_limit: Number($("sec-icmp-limit").value) || 10,
-      bruteforce_protect: $("sec-brute").checked,
-      ssh_rate_limit: Number($("sec-ssh-limit").value) || 5,
-      webui_max_attempts: Number($("sec-webui-max").value) || 5,
-      ban_duration_min: Number($("sec-ban-min").value) || 30,
-      wan_ssh_allow: $("sec-wan-ssh").checked,
-      wan_webui_rfc1918: $("sec-wan-webui").checked,
-      log_blocked: $("sec-log").checked,
-      strict_rp_filter: $("sec-rpf").checked,
-      blacklist: (lastSec && Array.isArray(lastSec.blacklist)) ? lastSec.blacklist : [],
-      whitelist: wl,
-    };
     try {
-      const r = await api("/api/security/config", { method: "POST", body });
+      const r = await api("/api/security/config", { method: "POST", body: collectSecurityForm() });
       renderSecurity(r);
       toast(r.warning ? "Сохранено с предупреждением: " + r.warning : "Политика безопасности применена");
     } catch (e) { toast(e.message, true); }

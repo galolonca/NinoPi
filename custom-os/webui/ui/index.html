@@ -855,68 +855,188 @@
           <div id="sec-audit-grid" class="sec-audit-grid"></div>
         </div>
 
-        <div class="grid-2">
-          <div class="card">
-            <h3 data-i18n="sec_ids_title">Защита от атак и сканирования (IDS / IPS / DDoS)</h3>
-            <label class="switch"><input type="checkbox" id="sec-ids-en" /><span>Включить IPS / защиту от вторжений</span></label>
-            <label class="switch"><input type="checkbox" id="sec-syn-prot" /><span>Защита от SYN-flood (TCP syncookies + лимит)</span></label>
-            <label class="switch"><input type="checkbox" id="sec-portscan" /><span>Блокировка сканирования портов (NULL/XMAS/SYN+FIN/FIN)</span></label>
-            <label class="switch"><input type="checkbox" id="sec-invalid" /><span>Отбрасывать повреждённые пакеты (ct state invalid)</span></label>
-            <label class="switch"><input type="checkbox" id="sec-icmp-stealth" /><span>Скрыть роутер от ping (ICMP echo) на WAN</span></label>
-            <label class="switch"><input type="checkbox" id="sec-rpf" /><span>Строгий Anti-Spoofing (rp_filter=1)</span></label>
-            <label class="switch"><input type="checkbox" id="sec-log" /><span>Логировать заблокированные атаки в dmesg</span></label>
-            <div class="grid-2" style="gap:8px;margin-top:8px;margin-bottom:0">
-              <label>Лимит SYN (пак/сек) <input id="sec-syn-limit" type="number" min="5" max="1000" value="40" /></label>
-              <label>Лимит ICMP (пак/сек) <input id="sec-icmp-limit" type="number" min="1" max="500" value="10" /></label>
+        <div class="sec-sub-tabs">
+          <button type="button" class="sec-sub-btn active" data-secsub="overview" data-i18n="sec_sub_overview">Политики и IPS</button>
+          <button type="button" class="sec-sub-btn" data-secsub="ipbl" data-i18n="sec_sub_ipbl">IP-блоклисты</button>
+          <button type="button" class="sec-sub-btn" data-secsub="geo" data-i18n="sec_sub_geo">Геоблокировка</button>
+          <button type="button" class="sec-sub-btn" data-secsub="dnsbl" data-i18n="sec_sub_dnsbl">DNS-защита (DNSBL)</button>
+          <button type="button" class="sec-sub-btn" data-secsub="bans" data-i18n="sec_sub_bans">Баны и Журнал</button>
+        </div>
+
+        <!-- SUB: OVERVIEW / IPFire Firewall Options & IPS -->
+        <div id="secsub-overview" class="secsub active">
+          <div class="grid-2">
+            <div class="card">
+              <h3 data-i18n="sec_ids_title">Политики файрвола и IPS / IDS (как в IPFire)</h3>
+              <div class="grid-2" style="gap:8px;margin-bottom:8px">
+                <label>Режим IDS / IPS
+                  <select id="sec-ids-mode">
+                    <option value="ips">IPS — блокировать и банить</option>
+                    <option value="ids">IDS — только обнаружение и лог</option>
+                  </select>
+                </label>
+                <label>Исходящая политика LAN (Outgoing)
+                  <select id="sec-fw-out">
+                    <option value="allowed">Allowed (разрешён весь трафик)</option>
+                    <option value="blocked">Blocked (только 53/80/443/853/VPN)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="grid-2" style="gap:8px;margin-bottom:10px">
+                <label>Реакция INPUT (WAN)
+                  <select id="sec-fw-in">
+                    <option value="drop">DROP (молча отбросить)</option>
+                    <option value="reject">REJECT (ответ об отказе)</option>
+                  </select>
+                </label>
+                <label>Реакция FORWARD
+                  <select id="sec-fw-fwd">
+                    <option value="drop">DROP (молча отбросить)</option>
+                    <option value="reject">REJECT (ответ об отказе)</option>
+                  </select>
+                </label>
+              </div>
+              <label class="switch"><input type="checkbox" id="sec-ids-en" /><span>Включить IPS / защиту от вторжений</span></label>
+              <label class="switch"><input type="checkbox" id="sec-syn-prot" /><span>Защита от SYN-flood (TCP syncookies + лимит)</span></label>
+              <label class="switch"><input type="checkbox" id="sec-portscan" /><span>Блокировка сканирования портов (NULL/XMAS/SYN+FIN/FIN)</span></label>
+              <label class="switch"><input type="checkbox" id="sec-invalid" /><span>Отбрасывать повреждённые пакеты (ct state invalid)</span></label>
+              <label class="switch"><input type="checkbox" id="sec-newnotsyn" /><span>Блокировать NEW без SYN (DROPNEWNOTSYN)</span></label>
+              <label class="switch"><input type="checkbox" id="sec-samba" /><span>Блокировать порты Microsoft/SMB на WAN (135,137–139,445,1025)</span></label>
+              <label class="switch"><input type="checkbox" id="sec-icmp-stealth" /><span>Скрыть роутер от ping (ICMP echo) на WAN</span></label>
+              <label class="switch"><input type="checkbox" id="sec-rpf" /><span>Строгий Anti-Spoofing (rp_filter=1)</span></label>
+              <label class="switch"><input type="checkbox" id="sec-log" /><span>Логировать атаки IPS в dmesg</span></label>
+              <label class="switch"><input type="checkbox" id="sec-log-in" /><span>Логировать отброшенные пакеты WAN Input</span></label>
+              <label class="switch"><input type="checkbox" id="sec-log-hostile" /><span>Логировать враждебные сети (IP Blocklists / GeoIP)</span></label>
+              <div class="grid-2" style="gap:8px;margin-top:8px;margin-bottom:0">
+                <label>Лимит SYN (пак/сек) <input id="sec-syn-limit" type="number" min="5" max="1000" value="40" /></label>
+                <label>Лимит ICMP (пак/сек) <input id="sec-icmp-limit" type="number" min="1" max="500" value="10" /></label>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3 data-i18n="sec_auth_title">Анти-брутфорс, WAN-доступ и SSH</h3>
+              <label class="switch"><input type="checkbox" id="sec-brute" /><span>Автобан при переборе паролей (WebUI + SSH)</span></label>
+              <label class="switch"><input type="checkbox" id="sec-wan-ssh" /><span>Разрешить SSH (порт 22) со стороны WAN</span></label>
+              <label class="switch"><input type="checkbox" id="sec-wan-webui" /><span>Разрешить веб-панель из приватных подсетей WAN (RFC1918)</span></label>
+              <div class="grid-3" style="gap:8px;margin-bottom:8px">
+                <label>Попыток WebUI <input id="sec-webui-max" type="number" min="1" max="50" value="5" /></label>
+                <label>SSH (нов./мин) <input id="sec-ssh-limit" type="number" min="1" max="60" value="5" /></label>
+                <label>Бан (мин) <input id="sec-ban-min" type="number" min="1" max="10080" value="30" /></label>
+              </div>
+              <label>Белый список (не банить, через запятую) <input id="sec-whitelist" placeholder="192.168.10.0/24, 127.0.0.1" /></label>
+              <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px">
+                <div class="row between" style="margin-bottom:8px">
+                  <span class="small"><strong>SSH-сервер</strong> <span id="sec-ssh-badge" class="badge">—</span></span>
+                  <button type="button" class="btn sm" id="btn-ssh-toggle">Вкл / Выкл SSH</button>
+                </div>
+                <div class="row gap" style="margin-top:0">
+                  <input type="password" id="sec-ssh-pw" class="grow" placeholder="Новый пароль root для SSH (мин. 6 символов)" />
+                  <button type="button" class="btn sm primary" id="btn-ssh-pw-save">Задать</button>
+                  <button type="button" class="btn sm danger" id="btn-ssh-pw-clear" title="Сбросить пароль root">Без пароля</button>
+                </div>
+              </div>
             </div>
           </div>
+        </div>
 
+        <!-- SUB: IPFire IP Blocklists -->
+        <div id="secsub-ipbl" class="secsub">
           <div class="card">
-            <h3 data-i18n="sec_auth_title">Анти-брутфорс, WAN-доступ и SSH</h3>
-            <label class="switch"><input type="checkbox" id="sec-brute" /><span>Автобан при переборе паролей (WebUI + SSH)</span></label>
-            <label class="switch"><input type="checkbox" id="sec-wan-ssh" /><span>Разрешить SSH (порт 22) со стороны WAN</span></label>
-            <label class="switch"><input type="checkbox" id="sec-wan-webui" /><span>Разрешить веб-панель из приватных подсетей WAN (RFC1918)</span></label>
-            <div class="grid-3" style="gap:8px;margin-bottom:8px">
-              <label>Попыток WebUI <input id="sec-webui-max" type="number" min="1" max="50" value="5" /></label>
-              <label>SSH (нов./мин) <input id="sec-ssh-limit" type="number" min="1" max="60" value="5" /></label>
-              <label>Бан (мин) <input id="sec-ban-min" type="number" min="1" max="10080" value="30" /></label>
-            </div>
-            <label>Белый список (не банить, через запятую) <input id="sec-whitelist" placeholder="192.168.10.0/24, 127.0.0.1" /></label>
-            <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px">
-              <div class="row between" style="margin-bottom:8px">
-                <span class="small"><strong>SSH-сервер</strong> <span id="sec-ssh-badge" class="badge">—</span></span>
-                <button type="button" class="btn sm" id="btn-ssh-toggle">Вкл / Выкл SSH</button>
-              </div>
+            <div class="row between wrap" style="gap:10px;margin-bottom:10px">
               <div class="row gap" style="margin-top:0">
-                <input type="password" id="sec-ssh-pw" class="grow" placeholder="Новый пароль root для SSH (мин. 6 символов)" />
-                <button type="button" class="btn sm primary" id="btn-ssh-pw-save">Задать</button>
-                <button type="button" class="btn sm danger" id="btn-ssh-pw-clear" title="Сбросить пароль root">Без пароля</button>
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-ipbl-en" /><span><strong>Включить IP-блоклисты (IPFire)</strong></span></label>
+                <span id="sec-ipbl-meta" class="badge">0 записей</span>
+              </div>
+              <div class="row wrap gap" style="margin-top:0">
+                <button type="button" class="btn sm" id="btn-sec-ipbl-rec">Рекомендуемые IPFire</button>
+                <button type="button" class="btn sm" id="btn-sec-ipbl-none">Снять все</button>
+                <button type="button" class="btn sm primary" id="btn-sec-upd-ipbl">Сохранить и обновить списки</button>
               </div>
             </div>
+            <div class="tbl-scroll">
+              <table class="tbl compact">
+                <thead><tr><th style="width:36px"></th><th>Источник</th><th>Категория</th><th>Описание</th><th>Загружено</th></tr></thead>
+                <tbody id="tbl-sec-ipbl"></tbody>
+              </table>
+            </div>
           </div>
         </div>
 
-        <div class="grid-2">
+        <!-- SUB: IPFire GeoIP Location Block -->
+        <div id="secsub-geo" class="secsub">
           <div class="card">
-            <div class="row between" style="margin-bottom:8px">
-              <h3 style="margin:0">Автоблокировки (autoban_v4 + WebUI)</h3>
-              <button type="button" class="btn sm danger" id="btn-sec-clear-auto">Очистить автобан</button>
+            <div class="row between wrap" style="gap:10px;margin-bottom:10px">
+              <div class="row wrap gap" style="margin-top:0">
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-geo-en" /><span><strong>Включить геоблокировку (Location Block)</strong></span></label>
+                <span id="sec-geo-meta" class="badge">0 подсетей</span>
+              </div>
+              <div class="row wrap gap" style="margin-top:0">
+                <button type="button" class="btn sm" id="btn-sec-geo-all">Выбрать все</button>
+                <button type="button" class="btn sm" id="btn-sec-geo-none">Снять все</button>
+                <button type="button" class="btn sm primary" id="btn-sec-upd-geo">Сохранить и обновить базы</button>
+              </div>
             </div>
-            <div id="sec-autoban-list" class="tile-list"></div>
-          </div>
-          <div class="card">
-            <h3 data-i18n="sec_bans_title">Чёрный список IP / подсетей</h3>
-            <div class="row gap" style="margin-top:0">
-              <input id="sec-ban-ip" class="grow" placeholder="203.0.113.5 или 198.51.100.0/24" />
-              <button type="button" class="btn primary" id="btn-sec-ban-add">Заблокировать</button>
+            <div class="grid-3" style="gap:8px;margin-bottom:10px">
+              <label>Режим
+                <select id="sec-geo-mode">
+                  <option value="block">Блокировать выбранные страны</option>
+                  <option value="allow">Разрешать ТОЛЬКО выбранные страны</option>
+                </select>
+              </label>
+              <label class="switch" style="margin-top:16px"><input type="checkbox" id="sec-geo-out" /><span>Блокировать также исходящие на эти страны</span></label>
+              <label>Поиск страны <input id="sec-geo-search" placeholder="RU, China, US..." /></label>
             </div>
-            <div id="sec-blacklist" class="tile-list"></div>
+            <div id="sec-geo-grid" class="geo-grid"></div>
           </div>
         </div>
 
-        <div class="card">
-          <h3 data-i18n="sec_log_title">Журнал событий безопасности</h3>
-          <pre id="sec-events-out" class="console"></pre>
+        <!-- SUB: IPFire DNSBL -->
+        <div id="secsub-dnsbl" class="secsub">
+          <div class="card">
+            <div class="row between wrap" style="gap:10px;margin-bottom:10px">
+              <div class="row wrap gap" style="margin-top:0">
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-dnsbl-en" /><span><strong>Включить DNS-фильтрацию (DNSBL)</strong></span></label>
+                <span id="sec-dnsbl-meta" class="badge">0 доменов</span>
+              </div>
+              <button type="button" class="btn sm primary" id="btn-sec-upd-dnsbl">Сохранить и обновить DNS-базы</button>
+            </div>
+            <div class="row wrap gap" style="margin:0 0 12px 0">
+              <label class="switch" style="margin:0"><input type="checkbox" id="sec-dns-rebind" /><span>Защита от DNS Rebinding (stop-dns-rebind)</span></label>
+              <label class="switch" style="margin:0"><input type="checkbox" id="sec-dns-force" /><span>Принудительный DNS (перехват порта 53 с LAN)</span></label>
+            </div>
+            <div class="tbl-scroll">
+              <table class="tbl compact">
+                <thead><tr><th style="width:36px"></th><th>Категория</th><th>Описание</th><th>Доменов</th></tr></thead>
+                <tbody id="tbl-sec-dnsbl"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB: Bans & Logs (Guardian) -->
+        <div id="secsub-bans" class="secsub">
+          <div class="grid-2">
+            <div class="card">
+              <div class="row between" style="margin-bottom:8px">
+                <h3 style="margin:0">Автоблокировки (Guardian / autoban_v4 + WebUI)</h3>
+                <button type="button" class="btn sm danger" id="btn-sec-clear-auto">Очистить автобан</button>
+              </div>
+              <div id="sec-autoban-list" class="tile-list"></div>
+            </div>
+            <div class="card">
+              <h3 data-i18n="sec_bans_title">Чёрный список IP / подсетей</h3>
+              <div class="row gap" style="margin-top:0">
+                <input id="sec-ban-ip" class="grow" placeholder="203.0.113.5 или 198.51.100.0/24" />
+                <button type="button" class="btn primary" id="btn-sec-ban-add">Заблокировать</button>
+              </div>
+              <div id="sec-blacklist" class="tile-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 data-i18n="sec_log_title">Журнал событий безопасности</h3>
+            <pre id="sec-events-out" class="console"></pre>
+          </div>
         </div>
       </section>
 

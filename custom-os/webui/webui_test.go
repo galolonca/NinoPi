@@ -240,10 +240,15 @@ func TestSecurityBruteforceAndAPI(t *testing.T) {
 		t.Fatalf("expected security status 200, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Set webui_max_attempts to 3
+	// Set IPFire-style security config with webui_max_attempts=3
 	sc := defaultSecurityConfig()
 	sc.WebUIMaxAttempts = 3
 	sc.BanDurationMin = 15
+	sc.IDSMode = "ids"
+	sc.FWOutgoingMode = "blocked"
+	sc.IPBlocklists = []string{"SPAMHAUS_DROP", "FEODO_RECOMMENDED"}
+	sc.GeoblockCountries = []string{"KP", "IR"}
+	sc.DNSBLCategories = []string{"malware", "phishing", "doh"}
 	sc.Whitelist = []string{"127.0.0.1"}
 	scBody, _ := json.Marshal(sc)
 	req = httptest.NewRequest("POST", "/api/security/config", bytes.NewReader(scBody))
@@ -252,6 +257,36 @@ func TestSecurityBruteforceAndAPI(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 saving security config, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Reject invalid ids_mode & invalid country code & unknown feed action
+	badMode := sc
+	badMode.IDSMode = "bogus"
+	bmBody, _ := json.Marshal(badMode)
+	req = httptest.NewRequest("POST", "/api/security/config", bytes.NewReader(bmBody))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid ids_mode, got %d", rec.Code)
+	}
+	badCC := sc
+	badCC.GeoblockCountries = []string{"123"}
+	bcBody, _ := json.Marshal(badCC)
+	req = httptest.NewRequest("POST", "/api/security/config", bytes.NewReader(bcBody))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid geoblock country, got %d", rec.Code)
+	}
+	badFeed, _ := json.Marshal(map[string]string{"action": "bogus"})
+	req = httptest.NewRequest("POST", "/api/security/feeds", bytes.NewReader(badFeed))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid feed action, got %d", rec.Code)
 	}
 
 	// Reject bad IP in ban API
