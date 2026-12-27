@@ -14,10 +14,10 @@ WAN_DNS="$(jq -r '.wan_dns // "1.1.1.1,8.8.8.8"' "${CFG}")"
 PPPOE_USER="$(jq -r '.pppoe_user // ""' "${CFG}")"
 PPPOE_PASS="$(jq -r '.pppoe_pass // ""' "${CFG}")"
 LAN_IF="$(jq -r '.lan_if // "eth1"' "${CFG}")"
-LAN_IP="$(jq -r '.lan_ip // "192.168.50.1"' "${CFG}")"
+LAN_IP="$(jq -r '.lan_ip // "192.168.10.1"' "${CFG}")"
 LAN_CIDR="$(jq -r '.lan_cidr // 24' "${CFG}")"
-DHCP_START="$(jq -r '.dhcp_start // "192.168.50.100"' "${CFG}")"
-DHCP_END="$(jq -r '.dhcp_end // "192.168.50.240"' "${CFG}")"
+DHCP_START="$(jq -r '.dhcp_start // "192.168.10.100"' "${CFG}")"
+DHCP_END="$(jq -r '.dhcp_end // "192.168.10.240"' "${CFG}")"
 WIFI_EN="$(jq -r '.wifi_enabled // false' "${CFG}")"
 WIFI_IF="$(jq -r '.wifi_if // "wlan0"' "${CFG}")"
 WIFI_SSID="$(jq -r '.wifi_ssid // "R28S-Router"' "${CFG}")"
@@ -142,12 +142,13 @@ mkdir -p /etc/dnsmasq.d
     echo "log-facility=/var/log/r28s/dnsmasq.log"
 } > /etc/dnsmasq.d/r28s.conf
 
-# Ensure main dnsmasq.conf reads /etc/dnsmasq.d
-if [ -f /etc/dnsmasq.conf ] && ! grep -q '^conf-dir=/etc/dnsmasq.d' /etc/dnsmasq.conf; then
-    echo "conf-dir=/etc/dnsmasq.d,*.conf" >> /etc/dnsmasq.conf
+# Ensure clean main dnsmasq.conf reading /etc/dnsmasq.d
+printf 'conf-dir=/etc/dnsmasq.d,*.conf\n' > /etc/dnsmasq.conf
+mkdir -p /var/lib/misc /var/log/r28s
+touch /var/lib/misc/dnsmasq.leases /var/log/r28s/dnsmasq.log
+if id dnsmasq >/dev/null 2>&1; then
+    chown dnsmasq:dnsmasq /var/lib/misc /var/lib/misc/dnsmasq.leases /var/log/r28s/dnsmasq.log 2>/dev/null || true
 fi
-mkdir -p /var/lib/misc
-touch /var/lib/misc/dnsmasq.leases
 
 if rc-service dnsmasq status >/dev/null 2>&1; then
     rc-service dnsmasq restart >/dev/null 2>&1 || true

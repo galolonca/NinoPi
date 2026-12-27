@@ -5,7 +5,7 @@ description="R28S-OS network configurator"
 
 depend() {
     need localmount r28s-firstboot
-    after udev sysctl
+    after udev sysctl networking
     before r28s-firewall r28s-webui
 }
 

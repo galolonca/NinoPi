@@ -332,7 +332,7 @@ chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin depmod -a "${ACT
 for svc in devfs dmesg udev udev-trigger udev-settle; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" sysinit >/dev/null 2>&1 || true
 done
-for svc in hwclock modules sysctl hostname bootmisc r28s-zram r28s-firstboot r28s-network r28s-firewall; do
+for svc in hwclock modules sysctl hostname bootmisc networking r28s-zram r28s-firstboot r28s-network r28s-firewall; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot >/dev/null 2>&1 || true
 done
 for svc in sshd chronyd dnsmasq r28s-webui r28s-vpn-watch; do

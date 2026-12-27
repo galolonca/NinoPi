@@ -114,9 +114,9 @@ for b in nft dnsmasq docker adb sing-box wg jq hostapd; do
 done
 [ -z "${MISSING_BINS}" ] && ok "8/10 Key router/VPN/Android binaries present" || bad "8/10 Missing binaries:${MISSING_BINS}"
 
-# 9. OpenRC runlevel links enabled
+# 9. OpenRC runlevel links & /etc/network/interfaces enabled
 MISSING_RC=""
-for l in etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd; do
+for l in etc/network/interfaces etc/runlevels/boot/networking etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd; do
     [ -e "${MNT}/${l}" ] || MISSING_RC="${MISSING_RC} ${l}"
 done
 [ -z "${MISSING_RC}" ] && ok "9/10 OpenRC runlevels enabled" || bad "9/10 Missing runlevel links:${MISSING_RC}"
