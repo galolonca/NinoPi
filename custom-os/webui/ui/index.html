@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>R28S-OS — NanoPi R28S Router</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="login-view" class="login-wrap hidden">
+    <form id="login-form" class="card login-card">
+      <h1>R28S-OS</h1>
+      <p class="muted">Панель управления NanoPi R28S (RK3528A)</p>
+      <label>Логин <input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
+      <label>Пароль <input type="password" id="login-pass" placeholder="r28s-admin" autocomplete="current-password" required /></label>
+      <div id="login-err" class="err-msg hidden"></div>
+      <button type="submit" class="btn primary full">Войти</button>
+    </form>
+  </div>
+
+  <div id="app-view" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">R28S-OS</div>
+        <div class="brand-sub" id="sb-host">NanoPi R28S</div>
+      </div>
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="dash">Дашборд</button>
+        <button class="nav-btn" data-tab="android">APK / Android VPN</button>
+        <button class="nav-btn" data-tab="vpn">Нативные VPN</button>
+        <button class="nav-btn" data-tab="net">Сеть и Файрвол</button>
+        <button class="nav-btn" data-tab="diag">Утилиты и Диагностика</button>
+        <button class="nav-btn" data-tab="sys">Система</button>
+      </nav>
+      <button id="btn-logout" class="btn ghost full">Выйти</button>
+    </aside>
+
+    <main class="content">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB: DASHBOARD -->
+      <section id="tab-dash" class="tab active">
+        <div class="tab-head">
+          <h2>Дашборд</h2>
+          <button class="btn" id="btn-refresh-dash">Обновить</button>
+        </div>
+        <div class="grid-4">
+          <div class="card stat"><div class="stat-label">CPU</div><div class="stat-val" id="st-cpu">—</div><div class="bar"><div id="bar-cpu" class="bar-fill"></div></div></div>
+          <div class="card stat"><div class="stat-label">ОЗУ (1 ГБ)</div><div class="stat-val" id="st-ram">—</div><div class="bar"><div id="bar-ram" class="bar-fill"></div></div></div>
+          <div class="card stat"><div class="stat-label">zram (своп)</div><div class="stat-val" id="st-zram">—</div><div class="bar"><div id="bar-zram" class="bar-fill"></div></div></div>
+          <div class="card stat"><div class="stat-label">Температура SoC</div><div class="stat-val" id="st-temp">—</div><div class="stat-sub" id="st-uptime">Uptime: —</div></div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Сетевые интерфейсы</h3>
+            <table class="tbl"><thead><tr><th>Порт</th><th>Статус</th><th>IP</th><th>Скорость</th><th>RX / TX</th></tr></thead><tbody id="tbl-ifaces"></tbody></table>
+          </div>
+          <div class="card">
+            <h3>Службы и память</h3>
+            <div id="st-meta" class="muted small"></div>
+            <div id="st-services" class="chips"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Подключённые устройства (DHCP)</h3>
+          <table class="tbl"><thead><tr><th>Имя</th><th>IP</th><th>MAC</th></tr></thead><tbody id="tbl-leases"></tbody></table>
+        </div>
+      </section>
+
+      <!-- TAB: ANDROID APK SANDBOX -->
+      <section id="tab-android" class="tab">
+        <div class="tab-head">
+          <h2>APK / Android VPN Песочница</h2>
+          <button class="btn" id="btn-refresh-android">Обновить</button>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Состояние контейнера и microG</h3>
+            <div class="kv-grid">
+              <div><span class="muted">Docker:</span> <strong id="and-docker">—</strong></div>
+              <div><span class="muted">Контейнер:</span> <strong id="and-state">—</strong></div>
+              <div><span class="muted">Память:</span> <strong id="and-mem">—</strong></div>
+              <div><span class="muted">ADB:</span> <strong id="and-adb">—</strong></div>
+              <div><span class="muted">Интерфейс VPN:</span> <strong id="and-tun">—</strong></div>
+              <div><span class="muted">microG / Spoof:</span> <strong id="and-microg">—</strong></div>
+            </div>
+            <div class="row wrap gap">
+              <button class="btn primary" id="btn-and-start">Запустить Android</button>
+              <button class="btn" id="btn-and-stop">Остановить</button>
+              <button class="btn" id="btn-and-restart">Перезапустить</button>
+              <button class="btn accent" id="btn-and-microg">Установить microG</button>
+              <button class="btn danger" id="btn-and-reset">Сбросить /data</button>
+            </div>
+            <p class="muted small">На 1 ГБ ОЗУ Android ограничен 720 МБ + zram, веб-панель защищена от OOM. В выключенном состоянии контейнер ест 0 МБ ОЗУ.</p>
+          </div>
+
+          <div class="card">
+            <h3>Маршрутизация сети через Android VPN (tun0)</h3>
+            <div class="route-box">
+              <label class="switch">
+                <input type="checkbox" id="route-enabled" />
+                <span>Пускать трафик домашней сети через Android VPN</span>
+              </label>
+              <label>Режим
+                <select id="route-mode">
+                  <option value="all">Вся домашняя сеть (br-lan)</option>
+                  <option value="ips">Только выбранные IP</option>
+                </select>
+              </label>
+              <label>IP-адреса (через запятую, для режима «выбранные IP»)
+                <input type="text" id="route-ips" placeholder="192.168.28.101, 192.168.28.102" />
+              </label>
+              <button class="btn primary" id="btn-route-apply">Применить маршрут</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <h3>Установка APK и приложения</h3>
+            <div id="apk-drop" class="dropzone">
+              <p>Перетащи <strong>.apk</strong> файл сюда или выбери вручную</p>
+              <input type="file" id="apk-file" accept=".apk" />
+              <button class="btn primary" id="btn-apk-upload">Установить APK</button>
+            </div>
+            <div id="apk-list" class="apk-list"></div>
+          </div>
+
+          <div class="card screen-card">
+            <div class="row between">
+              <h3>Экран Android</h3>
+              <label class="small muted"><input type="checkbox" id="screen-auto" /> Авто (1.5с)</label>
+            </div>
+            <div class="screen-wrap">
+              <img id="and-screen" alt="Экран Android" />
+              <div id="and-screen-hint" class="muted small">Запусти Android и нажми «Обновить экран»</div>
+            </div>
+            <div class="row wrap gap">
+              <button class="btn" id="btn-screen-once">Обновить экран</button>
+              <button class="btn" data-key="BACK">Назад</button>
+              <button class="btn" data-key="HOME">Домой</button>
+              <button class="btn" data-key="APP_SWITCH">Окна</button>
+              <button class="btn" data-key="ENTER">Enter</button>
+            </div>
+            <div class="row gap">
+              <input type="text" id="and-text" placeholder="Ввести текст (латиница/цифры)..." />
+              <button class="btn primary" id="btn-and-text">Отправить</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: NATIVE VPN -->
+      <section id="tab-vpn" class="tab">
+        <div class="tab-head">
+          <h2>Нативные VPN (максимальная скорость)</h2>
+          <button class="btn" id="btn-refresh-vpn">Обновить</button>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="row between"><h3>WireGuard (wg0)</h3><span id="badge-wg" class="badge">—</span></div>
+            <textarea id="cfg-wg" rows="8" placeholder="[Interface]&#10;PrivateKey = ..."></textarea>
+            <div class="row gap"><button class="btn" data-vpn="wg-save">Сохранить</button><button class="btn primary" data-vpn="wg-up">Включить</button><button class="btn danger" data-vpn="wg-down">Выключить</button></div>
+          </div>
+          <div class="card">
+            <div class="row between"><h3>AmneziaWG (awg0)</h3><span id="badge-awg" class="badge">—</span></div>
+            <textarea id="cfg-awg" rows="8" placeholder="[Interface]&#10;PrivateKey = ...&#10;Jc = 4"></textarea>
+            <div class="row gap"><button class="btn" data-vpn="awg-save">Сохранить</button><button class="btn primary" data-vpn="awg-up">Включить</button><button class="btn danger" data-vpn="awg-down">Выключить</button></div>
+          </div>
+          <div class="card">
+            <div class="row between"><h3>sing-box (VLESS / Reality / Outline)</h3><span id="badge-sb" class="badge">—</span></div>
+            <textarea id="cfg-sb" rows="10" placeholder='{"inbounds":[],"outbounds":[]}'></textarea>
+            <div class="row gap"><button class="btn" data-vpn="singbox-save">Сохранить</button><button class="btn primary" data-vpn="singbox-start">Запустить</button><button class="btn danger" data-vpn="singbox-stop">Остановить</button></div>
+          </div>
+          <div class="card">
+            <div class="row between"><h3>OpenVPN</h3><span id="badge-ovpn" class="badge">—</span></div>
+            <textarea id="cfg-ovpn" rows="10" placeholder="client&#10;dev tun"></textarea>
+            <div class="row gap"><button class="btn" data-vpn="ovpn-save">Сохранить</button><button class="btn primary" data-vpn="ovpn-start">Запустить</button><button class="btn danger" data-vpn="ovpn-stop">Остановить</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: NETWORK & FIREWALL -->
+      <section id="tab-net" class="tab">
+        <div class="tab-head">
+          <h2>Сеть, Wi-Fi, Файрвол и AdBlock</h2>
+          <button class="btn primary" id="btn-save-cfg">Сохранить и применить</button>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>WAN (Интернет)</h3>
+            <label>Интерфейс <input id="cfg-wan-if" /></label>
+            <label>Режим
+              <select id="cfg-wan-mode">
+                <option value="dhcp">DHCP</option>
+                <option value="static">Статический IP</option>
+                <option value="pppoe">PPPoE</option>
+              </select>
+            </label>
+            <label>Статический IP/CIDR <input id="cfg-wan-ip" placeholder="203.0.113.10/24" /></label>
+            <label>Шлюз <input id="cfg-wan-gw" placeholder="203.0.113.1" /></label>
+            <label>DNS (через запятую) <input id="cfg-wan-dns" placeholder="1.1.1.1,8.8.8.8" /></label>
+            <label>PPPoE логин <input id="cfg-pppoe-user" /></label>
+            <label>PPPoE пароль <input id="cfg-pppoe-pass" type="password" /></label>
+          </div>
+          <div class="card">
+            <h3>LAN и Wi-Fi AP</h3>
+            <label>Имя хоста <input id="cfg-hostname" /></label>
+            <label>LAN интерфейс <input id="cfg-lan-if" /></label>
+            <label>IP роутера <input id="cfg-lan-ip" /></label>
+            <label>DHCP начало <input id="cfg-dhcp-start" /></label>
+            <label>DHCP конец <input id="cfg-dhcp-end" /></label>
+            <label class="switch"><input type="checkbox" id="cfg-wifi-en" /><span>Включить Wi-Fi точку доступа (hostapd)</span></label>
+            <div class="row gap">
+              <label class="grow">SSID <input id="cfg-wifi-ssid" /></label>
+              <label>Канал <input id="cfg-wifi-ch" type="number" min="1" max="165" /></label>
+            </div>
+            <label>Пароль Wi-Fi <input id="cfg-wifi-pass" type="password" /></label>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>DNS AdBlock (dnsmasq)</h3>
+            <div id="adblock-info" class="muted small">Загрузка...</div>
+            <div class="row wrap gap">
+              <button class="btn primary" id="btn-ab-en">Включить</button>
+              <button class="btn" id="btn-ab-upd">Обновить базу</button>
+              <button class="btn danger" id="btn-ab-dis">Выключить</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Проброс портов (DNAT)</h3>
+            <table class="tbl"><thead><tr><th>Proto</th><th>Внеш. порт</th><th>Внут. IP</th><th>Внут. порт</th><th></th></tr></thead><tbody id="tbl-pf"></tbody></table>
+            <div class="row wrap gap">
+              <select id="pf-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
+              <input id="pf-ext" type="number" placeholder="8080" style="width:90px" />
+              <input id="pf-ip" placeholder="192.168.28.50" style="width:140px" />
+              <input id="pf-int" type="number" placeholder="80" style="width:80px" />
+              <button class="btn" id="btn-pf-add">Добавить</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: DIAGNOSTICS & LOGS -->
+      <section id="tab-diag" class="tab">
+        <div class="tab-head"><h2>Утилиты и Диагностика</h2></div>
+        <div class="card">
+          <h3>Сетевые инструменты</h3>
+          <div class="row wrap gap">
+            <select id="diag-tool">
+              <option value="ping">Ping</option>
+              <option value="traceroute">MTR / Traceroute</option>
+              <option value="dns">DNS lookup (dig)</option>
+              <option value="wol">Wake-on-LAN (MAC)</option>
+            </select>
+            <input id="diag-target" class="grow" placeholder="1.1.1.1 или AA:BB:CC:DD:EE:FF" />
+            <button class="btn primary" id="btn-diag-run">Выполнить</button>
+          </div>
+          <pre id="diag-out" class="console"></pre>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="row between">
+              <h3>Логи</h3>
+              <div class="row gap">
+                <select id="log-src">
+                  <option value="dmesg">dmesg (ядро)</option>
+                  <option value="webui">webui</option>
+                  <option value="netapply">netapply</option>
+                  <option value="fwapply">fwapply</option>
+                  <option value="dnsmasq">dnsmasq</option>
+                  <option value="singbox">sing-box</option>
+                  <option value="openvpn">openvpn</option>
+                  <option value="microg">microG</option>
+                </select>
+                <button class="btn" id="btn-log-load">Обновить</button>
+              </div>
+            </div>
+            <pre id="log-out" class="console"></pre>
+          </div>
+          <div class="card">
+            <div class="row between"><h3>Активные соединения (conntrack)</h3><button class="btn" id="btn-ct-load">Обновить</button></div>
+            <pre id="ct-out" class="console"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: SYSTEM -->
+      <section id="tab-sys" class="tab">
+        <div class="tab-head"><h2>Система и Безопасность</h2></div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Сменить пароль панели</h3>
+            <label>Текущий пароль <input type="password" id="pw-cur" /></label>
+            <label>Новый пароль <input type="password" id="pw-new" /></label>
+            <button class="btn primary" id="btn-pw-save">Сохранить пароль</button>
+          </div>
+          <div class="card">
+            <h3>Бэкап и восстановление</h3>
+            <div class="row wrap gap">
+              <a class="btn primary" href="/api/backup" download>Скачать бэкап (.tar.gz)</a>
+            </div>
+            <div class="row wrap gap" style="margin-top:12px">
+              <input type="file" id="restore-file" accept=".tar.gz,.tgz" />
+              <button class="btn" id="btn-restore">Восстановить</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Питание</h3>
+          <div class="row gap">
+            <button class="btn" id="btn-reboot">Перезагрузить роутер</button>
+            <button class="btn danger" id="btn-poweroff">Выключить питание</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

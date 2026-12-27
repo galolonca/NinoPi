@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Read-only 10-point verification of the produced R28S-OS disk image.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "${SCRIPT_DIR}/common.sh"
+
+IMG="${1:-${COS_OUT_DIR}/${DEFAULT_OS_IMG_NAME}}"
+[ "$(id -u)" -eq 0 ] || die "Must run as root (use sudo)"
+[ -s "${IMG}" ] || die "Image not found: ${IMG}"
+
+UB_BIN="${COS_ART_DIR}/uboot/u-boot-rockchip.bin"
+K_CFG="${COS_ART_DIR}/kernel/kernel.config"
+PASS=0
+FAIL=0
+
+ok()   { printf '[PASS] %s\n' "$*"; PASS=$((PASS + 1)); }
+bad()  { printf '[FAIL] %s\n' "$*"; FAIL=$((FAIL + 1)); }
+
+MNT="$(mktemp -d "${COS_WORK_DIR}/mnt-verify.XXXXXX")"
+cleanup() {
+    set +e
+    mountpoint -q "${MNT}/boot" 2>/dev/null && umount "${MNT}/boot"
+    mountpoint -q "${MNT}" 2>/dev/null && umount "${MNT}"
+    rmdir "${MNT}" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+echo "=== Verifying R28S-OS image: ${IMG} ==="
+
+# 1. Partition layout check (p1 start >= 32768)
+PART_INFO="$(sfdisk -J "${IMG}" | python3 -c '
+import json, sys
+p = json.load(sys.stdin)["partitiontable"]["partitions"]
+for i in range(2):
+    print(p[i]["start"], p[i]["size"])
+')"
+read -r P1_START P1_SIZE < <(printf '%s\n' "${PART_INFO}" | sed -n '1p')
+read -r P2_START P2_SIZE < <(printf '%s\n' "${PART_INFO}" | sed -n '2p')
+if [ "${P1_START}" -ge 32768 ]; then
+    ok "1/10 Partition layout valid (p1 start=${P1_START} >= 32768, p2 start=${P2_START})"
+else
+    bad "1/10 Partition p1 overlaps U-Boot area (start=${P1_START})"
+fi
+
+# 2. U-Boot @ 32 KiB magic & byte-exact match
+MAGIC="$(dd if="${IMG}" bs=1 skip=32768 count=4 status=none | tr -cd 'A-Z')"
+if [ -s "${UB_BIN}" ]; then
+    USIZE="$(stat -c '%s' "${UB_BIN}")"
+    if [ "${MAGIC}" = "RKNS" ] && dd if="${IMG}" bs=1 skip=32768 count="${USIZE}" status=none | cmp -s - "${UB_BIN}"; then
+        ok "2/10 U-Boot @32 KiB matches artifact (${USIZE} B, magic=${MAGIC})"
+    else
+        bad "2/10 U-Boot @32 KiB mismatch (magic=${MAGIC})"
+    fi
+else
+    bad "2/10 U-Boot artifact missing for comparison"
+fi
+
+mount -o "ro,loop,offset=$(( P2_START * 512 )),sizelimit=$(( P2_SIZE * 512 ))" "${IMG}" "${MNT}"
+mount -o "ro,loop,offset=$(( P1_START * 512 )),sizelimit=$(( P1_SIZE * 512 ))" "${IMG}" "${MNT}/boot"
+
+# 3. Kernel Image ARM64 magic ("ARMd" at offset 56)
+KM="$(dd if="${MNT}/boot/Image" bs=1 skip=56 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
+[ "${KM}" = "41524d64" ] && ok "3/10 Kernel Image ARMd magic OK" || bad "3/10 Kernel Image magic=${KM}"
+
+# 4. R28S DTB FDT magic (d00dfeed)
+DM="$(dd if="${MNT}/boot/dtbs/rockchip/rk3528-nanopi-r28s.dtb" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
+[ "${DM}" = "d00dfeed" ] && ok "4/10 DTB rk3528-nanopi-r28s.dtb FDT magic OK" || bad "4/10 DTB magic=${DM}"
+
+# 5. boot.scr uImage magic + uEnv.txt / extlinux.conf PARTUUID consistency
+SM="$(dd if="${MNT}/boot/boot.scr" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
+PU_UENV="$(grep '^root_partuuid=' "${MNT}/boot/uEnv.txt" 2>/dev/null | cut -d= -f2 || true)"
+if [ "${SM}" = "27051956" ] && [ -n "${PU_UENV}" ] && grep -q "PARTUUID=${PU_UENV}" "${MNT}/boot/extlinux/extlinux.conf" 2>/dev/null; then
+    ok "5/10 boot.scr/uEnv.txt/extlinux.conf valid (PARTUUID=${PU_UENV})"
+else
+    bad "5/10 Boot metadata mismatch (boot.scr=${SM}, partuuid=${PU_UENV})"
+fi
+
+# 6. Lean kernel config assertions (Android binder + zram + nftables ON; DRM/SOUND/MEDIA OFF)
+if [ -s "${K_CFG}" ] \
+    && grep -q '^CONFIG_ANDROID_BINDER_IPC=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_ANDROID_BINDERFS=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_ZRAM=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_NF_TABLES=y$' "${K_CFG}" \
+    && ! grep -qE '^CONFIG_(DRM|SOUND|MEDIA_SUPPORT)=[ym]$' "${K_CFG}"; then
+    ok "6/10 Kernel config verified (binderfs/zram/nftables ON; DRM/SOUND/MEDIA OFF)"
+else
+    bad "6/10 Kernel config check failed"
+fi
+
+# 7. r28s-webui binary present & AArch64 ELF
+if [ -x "${MNT}/usr/local/bin/r28s-webui" ] && file "${MNT}/usr/local/bin/r28s-webui" | grep -q 'ARM aarch64'; then
+    ok "7/10 r28s-webui ARM64 binary present and executable"
+else
+    bad "7/10 r28s-webui missing or wrong arch"
+fi
+
+# 8. Key Alpine router/container binaries present
+MISSING_BINS=""
+for b in nft dnsmasq docker adb sing-box wg jq hostapd; do
+    found=0
+    for d in bin sbin usr/bin usr/sbin usr/local/bin usr/local/sbin; do
+        if [ -x "${MNT}/${d}/${b}" ] || [ -L "${MNT}/${d}/${b}" ]; then
+            found=1
+            break
+        fi
+    done
+    [ "${found}" -eq 1 ] || MISSING_BINS="${MISSING_BINS} ${b}"
+done
+[ -z "${MISSING_BINS}" ] && ok "8/10 Key router/VPN/Android binaries present" || bad "8/10 Missing binaries:${MISSING_BINS}"
+
+# 9. OpenRC runlevel links enabled
+MISSING_RC=""
+for l in etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd; do
+    [ -e "${MNT}/${l}" ] || MISSING_RC="${MISSING_RC} ${l}"
+done
+[ -z "${MISSING_RC}" ] && ok "9/10 OpenRC runlevels enabled" || bad "9/10 Missing runlevel links:${MISSING_RC}"
+
+# 10. Overlay scripts are pure LF and executable
+BAD_SCRIPTS=""
+for f in "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*; do
+    [ -x "${f}" ] || BAD_SCRIPTS="${BAD_SCRIPTS} not-exec:$(basename "${f}")"
+    if python3 -c 'import sys; sys.exit(1 if b"\r" in open(sys.argv[1],"rb").read() else 0)' "${f}"; then
+        :
+    else
+        BAD_SCRIPTS="${BAD_SCRIPTS} crlf:$(basename "${f}")"
+    fi
+done
+[ -z "${BAD_SCRIPTS}" ] && ok "10/10 Overlay scripts LF-only and executable" || bad "10/10 Script issues:${BAD_SCRIPTS}"
+
+echo "=== Summary: ${PASS} PASS, ${FAIL} FAIL ==="
+[ "${FAIL}" -eq 0 ]

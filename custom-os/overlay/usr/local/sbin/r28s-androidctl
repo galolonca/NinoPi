@@ -1,0 +1,485 @@
+#!/usr/bin/env bash
+# R28S-OS Android APK Sandbox (Redroid) + microG + tun0 router integration controller
+set -euo pipefail
+
+CFG="/etc/r28s/config.json"
+[ -f "${CFG}" ] || CFG="/etc/r28s/config.default.json"
+
+CONTAINER="r28s-redroid"
+NET_NAME="r28s-android"
+NET_SUBNET="172.28.0.0/24"
+NET_GW="172.28.0.1"
+ANDROID_IP="172.28.0.2"
+ADB_TARGET="127.0.0.1:5555"
+DATA_DIR="/var/lib/r28s/android-data"
+MICROG_DIR="/var/lib/r28s/microg"
+
+mkdir -p "${DATA_DIR}" "${MICROG_DIR}" /var/lib/r28s/apks /var/log/r28s
+
+ensure_binderfs() {
+    mkdir -p /dev/binderfs
+    if ! mountpoint -q /dev/binderfs 2>/dev/null; then
+        mount -t binder binder /dev/binderfs 2>/dev/null || true
+    fi
+    chmod 0666 /dev/binderfs/*binder 2>/dev/null || true
+}
+
+ensure_docker() {
+    if ! rc-service docker status >/dev/null 2>&1; then
+        rc-service docker start >/dev/null 2>&1 || true
+        local i
+        for i in $(seq 1 20); do
+            docker info >/dev/null 2>&1 && break
+            sleep 1
+        done
+    fi
+    docker info >/dev/null 2>&1 || { echo "Docker daemon is not available" >&2; exit 1; }
+}
+
+ensure_network() {
+    if ! docker network inspect "${NET_NAME}" >/dev/null 2>&1; then
+        docker network create \
+            --driver bridge \
+            --subnet "${NET_SUBNET}" \
+            --gateway "${NET_GW}" \
+            "${NET_NAME}" >/dev/null
+    fi
+}
+
+adb_ready() {
+    adb connect "${ADB_TARGET}" >/dev/null 2>&1 || true
+    [ "$(adb -s "${ADB_TARGET}" get-state 2>/dev/null || true)" = "device" ]
+}
+
+android_root_sh() {
+    # Redroid userdebug images run adbd as root or support `su 0`
+    local script="$1"
+    adb -s "${ADB_TARGET}" shell "${script}" 2>/dev/null || true
+}
+
+android_bridge_name() {
+    local net_id cand
+    net_id="$(docker network inspect -f '{{.Id}}' "${NET_NAME}" 2>/dev/null || true)"
+    if [ -n "${net_id}" ]; then
+        cand="br-${net_id:0:12}"
+        if ip link show "${cand}" >/dev/null 2>&1; then
+            printf '%s\n' "${cand}"
+        fi
+    fi
+}
+
+debloat_android() {
+    # Disable heavy stock apps unused on a headless VPN router to preserve 1 GB RAM
+    local pkgs=(
+        com.android.calendar
+        com.android.contacts
+        com.android.deskclock
+        com.android.email
+        com.android.gallery3d
+        com.android.music
+        com.android.camera2
+        com.android.quicksearchbox
+        com.android.printspooler
+        com.android.bips
+        com.android.dreams.basic
+        com.android.dreams.phototable
+        com.android.wallpaper.livepicker
+        com.android.messaging
+        com.android.dialer
+    )
+    local p
+    for p in "${pkgs[@]}"; do
+        adb -s "${ADB_TARGET}" shell pm disable-user --user 0 "${p}" >/dev/null 2>&1 || true
+    done
+}
+
+cmd_status() {
+    local docker_running="false"
+    local container_state="absent"
+    local image
+    local mem_mb="0"
+    local adb_state="disconnected"
+    local boot_completed="false"
+    local microg_installed="false"
+    local fakestore_installed="false"
+    local sig_spoof="unknown"
+    local tun_if=""
+    local apks_json="[]"
+    local route_enabled route_mode route_ips_json
+
+    image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
+    route_enabled="$(jq -r '.android.route_enabled // false' "${CFG}")"
+    route_mode="$(jq -r '.android.route_mode // "all"' "${CFG}")"
+    route_ips_json="$(jq -c '.android.route_ips // []' "${CFG}")"
+
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        docker_running="true"
+        container_state="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)"
+        if [ "${container_state}" = "running" ]; then
+            local raw_mem
+            raw_mem="$(docker stats --no-stream --format '{{.MemUsage}}' "${CONTAINER}" 2>/dev/null | awk '{print $1}' || true)"
+            mem_mb="$(printf '%s' "${raw_mem}" | awk '
+                /GiB$/ { sub(/GiB$/,""); printf "%.0f", $1*1024; exit }
+                /MiB$/ { sub(/MiB$/,""); printf "%.0f", $1; exit }
+                /KiB$/ { sub(/KiB$/,""); printf "%.0f", $1/1024; exit }
+                { print 0 }
+            ')"
+            [ -n "${mem_mb}" ] || mem_mb="0"
+
+            if adb_ready; then
+                adb_state="connected"
+                if [ "$(adb -s "${ADB_TARGET}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+                    boot_completed="true"
+                fi
+                local pm3
+                pm3="$(adb -s "${ADB_TARGET}" shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort || true)"
+                if printf '%s\n' "${pm3}" | grep -qx 'com.google.android.gms'; then
+                    microg_installed="true"
+                fi
+                if printf '%s\n' "${pm3}" | grep -qx 'com.android.vending'; then
+                    fakestore_installed="true"
+                fi
+                if [ "${microg_installed}" = "true" ]; then
+                    if adb -s "${ADB_TARGET}" shell dumpsys package com.google.android.gms 2>/dev/null | grep -q 'android.permission.FAKE_PACKAGE_SIGNATURE: granted=true'; then
+                        sig_spoof="granted"
+                    elif adb -s "${ADB_TARGET}" shell pm list permissions 2>/dev/null | grep -q 'FAKE_PACKAGE_SIGNATURE'; then
+                        sig_spoof="supported_not_granted"
+                    else
+                        sig_spoof="missing_rom_patch"
+                    fi
+                fi
+                tun_if="$(adb -s "${ADB_TARGET}" shell "ip -o link show | awk -F': ' '\$2 ~ /^tun/ {print \$2; exit}'" 2>/dev/null | tr -d '\r' || true)"
+                if [ -n "${pm3}" ]; then
+                    apks_json="$(printf '%s\n' "${pm3}" | jq -R -s 'split("\n") | map(select(length > 0))')"
+                fi
+            fi
+        fi
+    fi
+
+    jq -n \
+        --argjson docker_running "${docker_running}" \
+        --arg container_state "${container_state}" \
+        --arg image "${image}" \
+        --argjson mem_used_mb "${mem_mb}" \
+        --arg adb_state "${adb_state}" \
+        --argjson boot_completed "${boot_completed}" \
+        --argjson microg_installed "${microg_installed}" \
+        --argjson fakestore_installed "${fakestore_installed}" \
+        --arg sig_spoof "${sig_spoof}" \
+        --arg tun_if "${tun_if}" \
+        --argjson route_enabled "${route_enabled}" \
+        --arg route_mode "${route_mode}" \
+        --argjson route_ips "${route_ips_json}" \
+        --argjson apks "${apks_json}" \
+        '{
+            docker_running: $docker_running,
+            container_state: $container_state,
+            image: $image,
+            mem_used_mb: $mem_used_mb,
+            adb_state: $adb_state,
+            boot_completed: $boot_completed,
+            microg_installed: $microg_installed,
+            fakestore_installed: $fakestore_installed,
+            signature_spoofing: $sig_spoof,
+            tun_if: $tun_if,
+            route_enabled: $route_enabled,
+            route_mode: $route_mode,
+            route_ips: $route_ips,
+            apks: $apks
+        }'
+}
+
+cmd_start() {
+    local image mem_limit width height dpi swap_limit
+    image="${1:-$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")}"
+    mem_limit="$(jq -r '.android.mem_limit_mb // 720' "${CFG}")"
+    width="$(jq -r '.android.width // 540' "${CFG}")"
+    height="$(jq -r '.android.height // 960' "${CFG}")"
+    dpi="$(jq -r '.android.dpi // 240' "${CFG}")"
+    swap_limit="$(( mem_limit + 560 ))"
+
+    ensure_binderfs
+    ensure_docker
+    ensure_network
+
+    if docker inspect "${CONTAINER}" >/dev/null 2>&1; then
+        local st
+        st="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}")"
+        if [ "${st}" != "running" ]; then
+            docker start "${CONTAINER}" >/dev/null
+        fi
+    else
+        docker pull "${image}"
+        docker run -d \
+            --name "${CONTAINER}" \
+            --privileged \
+            --restart unless-stopped \
+            --memory="${mem_limit}m" \
+            --memory-swap="${swap_limit}m" \
+            --oom-score-adj=500 \
+            --network "${NET_NAME}" \
+            --ip "${ANDROID_IP}" \
+            -v "${DATA_DIR}:/data" \
+            -v /dev/binderfs:/dev/binderfs \
+            -p "127.0.0.1:5555:5555" \
+            "${image}" \
+            "androidboot.redroid_width=${width}" \
+            "androidboot.redroid_height=${height}" \
+            "androidboot.redroid_dpi=${dpi}" \
+            "androidboot.redroid_fps=15" \
+            "androidboot.redroid_gpu_mode=guest" >/dev/null
+    fi
+
+    # Wait up to 90s for Android boot completion
+    local i bc
+    for i in $(seq 1 45); do
+        if adb_ready; then
+            bc="$(adb -s "${ADB_TARGET}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [ "${bc}" = "1" ]; then
+                break
+            fi
+        fi
+        sleep 2
+    done
+
+    if adb_ready; then
+        debloat_android
+        cmd_route_sync --quiet || true
+    fi
+    cmd_status
+}
+
+cmd_stop() {
+    if command -v docker >/dev/null 2>&1 && docker inspect "${CONTAINER}" >/dev/null 2>&1; then
+        docker stop -t 10 "${CONTAINER}" >/dev/null 2>&1 || true
+    fi
+    ip rule del fwmark 0x28 table 280 2>/dev/null || true
+    cmd_status
+}
+
+cmd_restart() {
+    cmd_stop >/dev/null
+    cmd_start
+}
+
+cmd_reset() {
+    if command -v docker >/dev/null 2>&1 && docker inspect "${CONTAINER}" >/dev/null 2>&1; then
+        docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
+    fi
+    rm -rf "${DATA_DIR:?}"/*
+    cmd_status
+}
+
+cmd_install_microg() {
+    adb_ready || { echo "Android container is not running or ADB is disconnected" >&2; exit 1; }
+
+    local meta gms_url vending_url gms_apk vending_apk
+    gms_apk="${MICROG_DIR}/com.google.android.gms.apk"
+    vending_apk="${MICROG_DIR}/com.android.vending.apk"
+
+    if [ ! -s "${gms_apk}" ] || [ ! -s "${vending_apk}" ]; then
+        meta="$(curl -fSL --retry 3 --connect-timeout 20 -H 'User-Agent: r28s-os/1.0' \
+            'https://api.github.com/repos/microg/GmsCore/releases/latest')"
+        gms_url="$(printf '%s' "${meta}" | jq -r '.assets[] | select(.name | test("^com\\.google\\.android\\.gms-[0-9]+\\.apk$")) | .browser_download_url' | head -n1)"
+        vending_url="$(printf '%s' "${meta}" | jq -r '.assets[] | select(.name | test("^com\\.android\\.vending-[0-9]+\\.apk$")) | .browser_download_url' | head -n1)"
+        [ -n "${gms_url}" ] || { echo "Could not find microG GmsCore APK URL" >&2; exit 1; }
+        [ -n "${vending_url}" ] || { echo "Could not find microG Companion (FakeStore) APK URL" >&2; exit 1; }
+
+        curl -fSL --retry 3 --connect-timeout 30 -o "${gms_apk}.tmp" "${gms_url}"
+        mv -f "${gms_apk}.tmp" "${gms_apk}"
+        curl -fSL --retry 3 --connect-timeout 30 -o "${vending_apk}.tmp" "${vending_url}"
+        mv -f "${vending_apk}.tmp" "${vending_apk}"
+    fi
+
+    adb -s "${ADB_TARGET}" install -r -g "${gms_apk}" >/var/log/r28s/microg-install.log 2>&1
+    adb -s "${ADB_TARGET}" install -r -g "${vending_apk}" >>/var/log/r28s/microg-install.log 2>&1
+
+    local perm
+    for perm in \
+        android.permission.ACCESS_FINE_LOCATION \
+        android.permission.ACCESS_COARSE_LOCATION \
+        android.permission.POST_NOTIFICATIONS \
+        android.permission.GET_ACCOUNTS \
+        android.permission.READ_PHONE_STATE; do
+        adb -s "${ADB_TARGET}" shell pm grant com.google.android.gms "${perm}" >/dev/null 2>&1 || true
+    done
+    # Try granting signature spoofing if ROM supports it
+    adb -s "${ADB_TARGET}" shell pm grant com.google.android.gms android.permission.FAKE_PACKAGE_SIGNATURE >/dev/null 2>&1 || true
+    adb -s "${ADB_TARGET}" shell pm grant com.android.vending android.permission.FAKE_PACKAGE_SIGNATURE >/dev/null 2>&1 || true
+    adb -s "${ADB_TARGET}" shell dumpsys deviceidle whitelist +com.google.android.gms >/dev/null 2>&1 || true
+    adb -s "${ADB_TARGET}" shell dumpsys deviceidle whitelist +com.android.vending >/dev/null 2>&1 || true
+
+    cmd_status
+}
+
+cmd_install_apk() {
+    local apk_path="${1:-}"
+    [ -s "${apk_path}" ] || { echo "APK file not found: ${apk_path}" >&2; exit 1; }
+    adb_ready || { echo "Android container is not running" >&2; exit 1; }
+
+    local before after new_pkg
+    before="$(adb -s "${ADB_TARGET}" shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort || true)"
+    adb -s "${ADB_TARGET}" install -r -g "${apk_path}"
+    after="$(adb -s "${ADB_TARGET}" shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort || true)"
+    new_pkg="$(comm -13 <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | head -n1 || true)"
+    if [ -n "${new_pkg}" ]; then
+        adb -s "${ADB_TARGET}" shell dumpsys deviceidle whitelist "+${new_pkg}" >/dev/null 2>&1 || true
+        jq -n --arg pkg "${new_pkg}" '{ok: true, package: $pkg}'
+    else
+        jq -n '{ok: true, package: ""}'
+    fi
+}
+
+cmd_uninstall_apk() {
+    local pkg="${1:-}"
+    [[ "${pkg}" =~ ^[A-Za-z][A-Za-z0-9._]*$ ]] || { echo "Invalid package name" >&2; exit 1; }
+    adb_ready || { echo "Android container is not running" >&2; exit 1; }
+    adb -s "${ADB_TARGET}" uninstall "${pkg}"
+}
+
+cmd_launch_apk() {
+    local pkg="${1:-}"
+    [[ "${pkg}" =~ ^[A-Za-z][A-Za-z0-9._]*$ ]] || { echo "Invalid package name" >&2; exit 1; }
+    adb_ready || { echo "Android container is not running" >&2; exit 1; }
+    adb -s "${ADB_TARGET}" shell monkey -p "${pkg}" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+}
+
+cmd_screencap() {
+    adb_ready || { echo "Android container is not running" >&2; exit 1; }
+    exec adb -s "${ADB_TARGET}" exec-out screencap -p
+}
+
+cmd_input() {
+    local action="${1:-}"
+    shift || true
+    adb_ready || { echo "Android container is not running" >&2; exit 1; }
+    case "${action}" in
+        tap)
+            local x="${1:-0}" y="${2:-0}"
+            [[ "${x}" =~ ^[0-9]+$ && "${y}" =~ ^[0-9]+$ ]] || exit 1
+            adb -s "${ADB_TARGET}" shell input tap "${x}" "${y}"
+            ;;
+        swipe)
+            local x1="${1:-0}" y1="${2:-0}" x2="${3:-0}" y2="${4:-0}" dur="${5:-250}"
+            [[ "${x1}" =~ ^[0-9]+$ && "${y1}" =~ ^[0-9]+$ && "${x2}" =~ ^[0-9]+$ && "${y2}" =~ ^[0-9]+$ && "${dur}" =~ ^[0-9]+$ ]] || exit 1
+            adb -s "${ADB_TARGET}" shell input swipe "${x1}" "${y1}" "${x2}" "${y2}" "${dur}"
+            ;;
+        text)
+            local txt="${1:-}"
+            # Allow only safe printable ASCII text characters; encode spaces for adb input text
+            [[ "${txt}" =~ ^[A-Za-z0-9._:/@%+\-=,\ ]+$ ]] || { echo "Unsupported characters in text" >&2; exit 1; }
+            txt="${txt// /%s}"
+            adb -s "${ADB_TARGET}" shell input text "'${txt}'"
+            ;;
+        key)
+            local code="${1:-}"
+            [[ "${code}" =~ ^(HOME|BACK|APP_SWITCH|ENTER|DEL|POWER|WAKEUP|MENU|VOLUME_UP|VOLUME_DOWN|[0-9]+)$ ]] || exit 1
+            if [[ "${code}" =~ ^[0-9]+$ ]]; then
+                adb -s "${ADB_TARGET}" shell input keyevent "${code}"
+            else
+                adb -s "${ADB_TARGET}" shell input keyevent "KEYCODE_${code}"
+            fi
+            ;;
+        *)
+            echo "Usage: $0 input {tap x y|swipe x1 y1 x2 y2 [ms]|text str|key KEY}" >&2
+            exit 1
+            ;;
+    esac
+}
+
+cmd_route_sync() {
+    local quiet=0
+    [ "${1:-}" = "--quiet" ] && quiet=1
+
+    local route_en
+    route_en="$(jq -r '.android.route_enabled // false' "${CFG}")"
+    if [ "${route_en}" != "true" ]; then
+        ip rule del fwmark 0x28 table 280 2>/dev/null || true
+        return 0
+    fi
+
+    if ! adb_ready; then
+        [ "${quiet}" -eq 1 ] || echo "ADB not ready for route-sync" >&2
+        return 1
+    fi
+
+    local tun_if tun_tbl br_if
+    tun_if="$(adb -s "${ADB_TARGET}" shell "ip -o link show | awk -F': ' '\$2 ~ /^tun/ {print \$2; exit}'" 2>/dev/null | tr -d '\r' || true)"
+    if [ -z "${tun_if}" ]; then
+        # No VPN active inside Android yet; remove host fwmark rule so LAN doesn't blackhole
+        ip rule del fwmark 0x28 table 280 2>/dev/null || true
+        [ "${quiet}" -eq 1 ] || echo "No active tun interface inside Android"
+        return 0
+    fi
+
+    # Resolve Android netd routing table corresponding to tun_if
+    tun_tbl="$(adb -s "${ADB_TARGET}" shell "ip route show table all | awk '/default .* dev ${tun_if} / {for(i=1;i<=NF;i++) if(\$i==\"table\") {print \$(i+1); exit}}'" 2>/dev/null | tr -d '\r' || true)"
+    [ -n "${tun_tbl}" ] || tun_tbl="$(adb -s "${ADB_TARGET}" shell "ip rule show | awk '/lookup ${tun_if}|oif ${tun_if}/ {for(i=1;i<=NF;i++) if(\$i==\"lookup\") {print \$(i+1); exit}}'" 2>/dev/null | tr -d '\r' || true)"
+
+    android_root_sh "sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1; \
+        iptables -t nat -C POSTROUTING -o ${tun_if} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o ${tun_if} -j MASQUERADE; \
+        iptables -C FORWARD -i eth0 -o ${tun_if} -j ACCEPT 2>/dev/null || iptables -A FORWARD -i eth0 -o ${tun_if} -j ACCEPT; \
+        iptables -C FORWARD -i ${tun_if} -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -i ${tun_if} -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT; \
+        ip rule del pref 50 from 192.168.0.0/16 2>/dev/null || true; \
+        ip rule del pref 51 from 10.0.0.0/8 2>/dev/null || true; \
+        if [ -n '${tun_tbl}' ]; then \
+            ip rule add pref 50 from 192.168.0.0/16 lookup ${tun_tbl}; \
+            ip rule add pref 51 from 10.0.0.0/8 lookup ${tun_tbl}; \
+        else \
+            ip route replace default dev ${tun_if} table 280; \
+            ip rule add pref 50 from 192.168.0.0/16 lookup 280; \
+            ip rule add pref 51 from 10.0.0.0/8 lookup 280; \
+        fi" >/dev/null
+
+    br_if="$(android_bridge_name)"
+    if [ -n "${br_if}" ]; then
+        ip route replace default via "${ANDROID_IP}" dev "${br_if}" table 280
+        ip rule del fwmark 0x28 table 280 2>/dev/null || true
+        ip rule add pref 100 fwmark 0x28 table 280
+    fi
+    [ "${quiet}" -eq 1 ] || echo "Synced LAN -> Android ${tun_if} (table ${tun_tbl:-280})"
+}
+
+cmd_route_set() {
+    local en="$1" mode="${2:-all}" ips_csv="${3:-}"
+    local tmp ips_json
+    tmp="$(mktemp /tmp/r28s-cfg.XXXXXX.json)"
+    if [ -n "${ips_csv}" ]; then
+        ips_json="$(printf '%s' "${ips_csv}" | jq -R 'split(",") | map(gsub("^\\s+|\\s+$";"")) | map(select(length > 0))')"
+    else
+        ips_json="[]"
+    fi
+    jq --argjson en "${en}" --arg mode "${mode}" --argjson ips "${ips_json}" \
+        '.android.route_enabled = $en | .android.route_mode = $mode | .android.route_ips = $ips' \
+        "${CFG}" > "${tmp}"
+    mv -f "${tmp}" /etc/r28s/config.json
+    chmod 0600 /etc/r28s/config.json
+    CFG="/etc/r28s/config.json"
+    /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+    cmd_route_sync --quiet || true
+    cmd_status
+}
+
+cmd="${1:-status}"
+shift || true
+case "${cmd}" in
+    status)         cmd_status ;;
+    start)          cmd_start "$@" ;;
+    stop)           cmd_stop ;;
+    restart)        cmd_restart ;;
+    reset)          cmd_reset ;;
+    install-microg) cmd_install_microg ;;
+    install-apk)    cmd_install_apk "$@" ;;
+    uninstall-apk)  cmd_uninstall_apk "$@" ;;
+    launch-apk)     cmd_launch_apk "$@" ;;
+    list-apks)      cmd_status | jq '.apks' ;;
+    screencap)      cmd_screencap ;;
+    input)          cmd_input "$@" ;;
+    route-sync)     cmd_route_sync "$@" ;;
+    route-enable)   cmd_route_set true "${1:-all}" "${2:-}" ;;
+    route-disable)  cmd_route_set false "all" "" ;;
+    *)
+        echo "Usage: $0 {status|start|stop|restart|reset|install-microg|install-apk|uninstall-apk|launch-apk|list-apks|screencap|input|route-sync|route-enable|route-disable}" >&2
+        exit 1
+        ;;
+esac

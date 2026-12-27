@@ -1,0 +1,138 @@
+name: Build R28S-OS Custom Router (Alpine + WebUI + APK Sandbox)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_amneziawg:
+        description: "Attempt out-of-tree amneziawg.ko + awg tool build"
+        type: boolean
+        default: true
+      build_aic8800:
+        description: "Attempt out-of-tree AIC8800D80 SDIO Wi-Fi 6 driver build"
+        type: boolean
+        default: true
+      skip_cache:
+        description: "Force rebuild of cached U-Boot and Kernel artifacts"
+        type: boolean
+        default: false
+      xz_level:
+        description: "xz compression level for .img.xz (1-9)"
+        type: string
+        default: "3"
+      publish_release:
+        description: "Publish resulting image as a GitHub Release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-r28s-os:
+    name: Build R28S-OS (ARM64 Native)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      COS_WORK_DIR: /tmp/r28s-os-work
+      COS_OUT_DIR: /tmp/r28s-os-work/out
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio curl dosfstools e2fsprogs file flex \
+            git libelf-dev libgnutls28-dev libncurses-dev libssl-dev \
+            parted python3 python3-dev python3-setuptools python3-pyelftools \
+            swig u-boot-tools unzip util-linux uuid-dev wget xz-utils zstd
+
+      - name: Restore U-Boot cache
+        if: ${{ !inputs.skip_cache }}
+        id: cache-uboot
+        uses: actions/cache@v4
+        with:
+          path: /tmp/r28s-os-work/artifacts/uboot
+          key: r28s-os-uboot-2026.10-${{ hashFiles('patches/u-boot/**', 'custom-os/scripts/01-build-uboot.sh') }}
+
+      - name: Restore Kernel cache
+        if: ${{ !inputs.skip_cache }}
+        id: cache-kernel
+        uses: actions/cache@v4
+        with:
+          path: /tmp/r28s-os-work/artifacts/kernel
+          key: r28s-os-kernel-6.18.67-awg${{ inputs.build_amneziawg }}-aic${{ inputs.build_aic8800 }}-${{ hashFiles('patches/linux/**', 'custom-os/config/kernel/**', 'custom-os/scripts/02-build-kernel.sh') }}
+
+      - name: Build U-Boot 2026.10 (if not cached)
+        if: ${{ steps.cache-uboot.outputs.cache-hit != 'true' }}
+        run: |
+          mkdir -p "${COS_WORK_DIR}"
+          CLEAN_SRC=1 bash custom-os/scripts/01-build-uboot.sh
+
+      - name: Build lean Linux 6.18.67-r28s kernel (if not cached)
+        if: ${{ steps.cache-kernel.outputs.cache-hit != 'true' }}
+        env:
+          BUILD_AMNEZIAWG: ${{ inputs.build_amneziawg && '1' || '0' }}
+          BUILD_AIC8800: ${{ inputs.build_aic8800 && '1' || '0' }}
+        run: |
+          mkdir -p "${COS_WORK_DIR}"
+          CLEAN_SRC=1 bash custom-os/scripts/02-build-kernel.sh
+
+      - name: Test & build r28s-webui (Go static ARM64)
+        run: bash custom-os/scripts/03-build-webui.sh
+
+      - name: Build Alpine v3.23 rootfs & disk image
+        run: |
+          sudo env \
+            COS_WORK_DIR="${COS_WORK_DIR}" \
+            COS_OUT_DIR="${COS_OUT_DIR}" \
+            bash custom-os/scripts/04-build-rootfs-image.sh \
+              --compress \
+              --xz-level "${{ inputs.xz_level }}"
+
+      - name: Verify image (10 read-only checks)
+        run: |
+          sudo env \
+            COS_WORK_DIR="${COS_WORK_DIR}" \
+            COS_OUT_DIR="${COS_OUT_DIR}" \
+            bash custom-os/scripts/05-verify-image.sh | tee "${COS_OUT_DIR}/verify-r28s-os.log"
+
+      - name: Stage release artifacts
+        run: |
+          mkdir -p release-bundle
+          cp -f "${COS_OUT_DIR}"/*.img.xz release-bundle/
+          cp -f "${COS_OUT_DIR}"/*.img.xz.sha256 release-bundle/
+          cp -f "${COS_OUT_DIR}/verify-r28s-os.log" release-bundle/
+          cp -f "${COS_WORK_DIR}/artifacts/webui/r28s-webui" release-bundle/
+          cp -f "${COS_WORK_DIR}/artifacts/kernel/kernel.config" release-bundle/
+          cp -f "${COS_WORK_DIR}/artifacts/kernel/oot-modules.txt" release-bundle/
+          ls -lh release-bundle/
+
+      - name: Upload R28S-OS artifact bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: r28s-os-nanopi-r28s-${{ github.run_number }}
+          path: release-bundle/
+          compression-level: 0
+          retention-days: 30
+
+      - name: Publish GitHub Release (optional)
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: r28s-os-v1.0.0-run${{ github.run_number }}
+          name: "R28S-OS v1.0.0 (run #${{ github.run_number }})"
+          body: |
+            Custom lightweight Alpine Linux v3.23 (aarch64) router OS for FriendlyElec NanoPi R28S (1 GB RAM).
+            - Default WebUI: http://192.168.28.1 (admin / r28s-admin)
+            - Default SSH: root@192.168.28.1 (r28s-admin)
+            - See verify-r28s-os.log and oot-modules.txt in attached files.
+          files: release-bundle/*

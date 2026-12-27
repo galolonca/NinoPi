@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Output router telemetry as JSON for r28s-webui
+set -euo pipefail
+
+HOSTNAME_VAL="$(hostname 2>/dev/null || echo r28s-router)"
+KERNEL="$(uname -r)"
+UPTIME_SEC="$(awk '{print int($1)}' /proc/uptime)"
+LOAD_AVG="$(awk '{print $1" "$2" "$3}' /proc/loadavg)"
+
+# Memory (KiB -> MiB)
+MEM_TOTAL_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+MEM_AVAIL_KB="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+MEM_USED_KB="$(( MEM_TOTAL_KB - MEM_AVAIL_KB ))"
+SWAP_TOTAL_KB="$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)"
+SWAP_FREE_KB="$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)"
+SWAP_USED_KB="$(( SWAP_TOTAL_KB - SWAP_FREE_KB ))"
+
+# ZRAM stats (bytes -> MiB)
+ZRAM_USED_MB=0
+ZRAM_TOTAL_MB=0
+if [ -r /sys/block/zram0/disksize ]; then
+    ZRAM_TOTAL_MB="$(( $(cat /sys/block/zram0/disksize) / 1024 / 1024 ))"
+fi
+if [ -r /sys/block/zram0/mm_stat ]; then
+    ZRAM_ORIG="$(awk '{print $1}' /sys/block/zram0/mm_stat)"
+    ZRAM_USED_MB="$(( ZRAM_ORIG / 1024 / 1024 ))"
+fi
+
+# SoC temperature (mC)
+TEMP_MC=0
+if [ -r /sys/class/thermal/thermal_zone0/temp ]; then
+    TEMP_MC="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 0)"
+fi
+
+# Root disk (KiB -> MiB)
+DISK_LINE="$(df -Pk / | awk 'NR==2 {print $2, $3, $4}')"
+DISK_TOTAL_MB="$(( $(echo "${DISK_LINE}" | awk '{print $1}') / 1024 ))"
+DISK_USED_MB="$(( $(echo "${DISK_LINE}" | awk '{print $2}') / 1024 ))"
+DISK_FREE_MB="$(( $(echo "${DISK_LINE}" | awk '{print $3}') / 1024 ))"
+
+# Conntrack count
+CT_COUNT="$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo 0)"
+CT_MAX="$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo 0)"
+
+# CPU snapshot (short 100ms delta)
+read -r _ u1 n1 s1 i1 w1 q1 sq1 _ < /proc/stat
+sleep 0.1
+read -r _ u2 n2 s2 i2 w2 q2 sq2 _ < /proc/stat
+TOT1="$((u1+n1+s1+i1+w1+q1+sq1))"
+TOT2="$((u2+n2+s2+i2+w2+q2+sq2))"
+IDLE_D="$(( (i2+w2) - (i1+w1) ))"
+TOT_D="$(( TOT2 - TOT1 ))"
+CPU_PCT=0
+if [ "${TOT_D}" -gt 0 ]; then
+    CPU_PCT="$(( (TOT_D - IDLE_D) * 100 / TOT_D ))"
+fi
+
+# Interfaces JSON
+IFACES_JSON="["
+FIRST=1
+for p in /sys/class/net/*; do
+    [ -e "${p}" ] || continue
+    name="$(basename "${p}")"
+    [ "${name}" = "lo" ] && continue
+    state="$(cat "${p}/operstate" 2>/dev/null || echo unknown)"
+    speed="$(cat "${p}/speed" 2>/dev/null || echo 0)"
+    case "${speed}" in ''|*[!0-9-]*) speed=0 ;; esac
+    rx="$(cat "${p}/statistics/rx_bytes" 2>/dev/null || echo 0)"
+    tx="$(cat "${p}/statistics/tx_bytes" 2>/dev/null || echo 0)"
+    ip4="$(ip -4 -o addr show dev "${name}" 2>/dev/null | awk '{print $4}' | head -n1 || true)"
+    [ "${FIRST}" -eq 1 ] || IFACES_JSON="${IFACES_JSON},"
+    FIRST=0
+    IFACES_JSON="${IFACES_JSON}{\"name\":\"${name}\",\"state\":\"${state}\",\"speed\":${speed},\"rx_bytes\":${rx},\"tx_bytes\":${tx},\"ip\":\"${ip4}\"}"
+done
+IFACES_JSON="${IFACES_JSON}]"
+
+# DHCP leases JSON
+LEASES_JSON="["
+FIRST=1
+if [ -r /var/lib/misc/dnsmasq.leases ]; then
+    while read -r exp mac ip host _rest; do
+        [ -n "${ip}" ] || continue
+        host="${host//\"/}"
+        [ "${FIRST}" -eq 1 ] || LEASES_JSON="${LEASES_JSON},"
+        FIRST=0
+        LEASES_JSON="${LEASES_JSON}{\"expires\":${exp:-0},\"mac\":\"${mac}\",\"ip\":\"${ip}\",\"host\":\"${host}\"}"
+    done < /var/lib/misc/dnsmasq.leases
+fi
+LEASES_JSON="${LEASES_JSON}]"
+
+# Service statuses JSON
+SVC_JSON="{"
+FIRST=1
+for s in r28s-network r28s-firewall r28s-webui r28s-vpn-watch dnsmasq sshd chronyd docker; do
+    st="stopped"
+    if rc-service "${s}" status >/dev/null 2>&1; then
+        st="running"
+    fi
+    [ "${FIRST}" -eq 1 ] || SVC_JSON="${SVC_JSON},"
+    FIRST=0
+    SVC_JSON="${SVC_JSON}\"${s}\":\"${st}\""
+done
+SVC_JSON="${SVC_JSON}}"
+
+jq -n \
+    --arg hostname "${HOSTNAME_VAL}" \
+    --arg kernel "${KERNEL}" \
+    --arg load "${LOAD_AVG}" \
+    --argjson uptime_sec "${UPTIME_SEC}" \
+    --argjson cpu_pct "${CPU_PCT}" \
+    --argjson mem_total_mb "$(( MEM_TOTAL_KB / 1024 ))" \
+    --argjson mem_used_mb "$(( MEM_USED_KB / 1024 ))" \
+    --argjson swap_total_mb "$(( SWAP_TOTAL_KB / 1024 ))" \
+    --argjson swap_used_mb "$(( SWAP_USED_KB / 1024 ))" \
+    --argjson zram_total_mb "${ZRAM_TOTAL_MB}" \
+    --argjson zram_used_mb "${ZRAM_USED_MB}" \
+    --argjson temp_mc "${TEMP_MC}" \
+    --argjson disk_total_mb "${DISK_TOTAL_MB}" \
+    --argjson disk_used_mb "${DISK_USED_MB}" \
+    --argjson disk_free_mb "${DISK_FREE_MB}" \
+    --argjson ct_count "${CT_COUNT}" \
+    --argjson ct_max "${CT_MAX}" \
+    --argjson interfaces "${IFACES_JSON}" \
+    --argjson leases "${LEASES_JSON}" \
+    --argjson services "${SVC_JSON}" \
+    '{
+        hostname: $hostname,
+        kernel: $kernel,
+        load_avg: $load,
+        uptime_sec: $uptime_sec,
+        cpu_pct: $cpu_pct,
+        mem_total_mb: $mem_total_mb,
+        mem_used_mb: $mem_used_mb,
+        swap_total_mb: $swap_total_mb,
+        swap_used_mb: $swap_used_mb,
+        zram_total_mb: $zram_total_mb,
+        zram_used_mb: $zram_used_mb,
+        temp_c: (($temp_mc / 100) | floor / 10),
+        disk_total_mb: $disk_total_mb,
+        disk_used_mb: $disk_used_mb,
+        disk_free_mb: $disk_free_mb,
+        conntrack_count: $ct_count,
+        conntrack_max: $ct_max,
+        interfaces: $interfaces,
+        leases: $leases,
+        services: $services
+    }'

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Lightweight DNS AdBlock manager for dnsmasq (tuned for 1 GB RAM)
+set -euo pipefail
+
+BLOCK_URL="https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+BLOCK_FILE="/etc/dnsmasq.d/99-adblock.conf"
+BLOCK_BAK="/var/lib/r28s/adblock.domains"
+MAX_DOMAINS=40000
+
+cmd="${1:-status}"
+case "${cmd}" in
+    status)
+        enabled="false"
+        count=0
+        if [ -f "${BLOCK_FILE}" ]; then
+            enabled="true"
+            count="$(wc -l < "${BLOCK_FILE}" | tr -d ' ')"
+        fi
+        updated=""
+        if [ -f "${BLOCK_BAK}" ]; then
+            updated="$(date -u -r "${BLOCK_BAK}" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || true)"
+        fi
+        jq -n --argjson enabled "${enabled}" --argjson domains "${count}" --arg updated "${updated}" \
+            '{enabled: $enabled, domains: $domains, updated: $updated}'
+        ;;
+    update)
+        mkdir -p /var/lib/r28s /etc/dnsmasq.d
+        tmp="$(mktemp /tmp/r28s-adblock.XXXXXX)"
+        trap 'rm -f "${tmp}"' EXIT
+        curl -fSL --retry 3 --connect-timeout 20 -o "${tmp}" "${BLOCK_URL}"
+        awk '/^0\.0\.0\.0[ \t]+/ { d=$2; if (d != "0.0.0.0" && d != "localhost" && d ~ /^[A-Za-z0-9.-]+$/) print "address=/" d "/" }' "${tmp}" \
+            | sort -u | head -n "${MAX_DOMAINS}" > "${BLOCK_BAK}"
+        cp -f "${BLOCK_BAK}" "${BLOCK_FILE}"
+        rc-service dnsmasq restart >/dev/null 2>&1 || true
+        "${0}" status
+        ;;
+    enable)
+        if [ -s "${BLOCK_BAK}" ]; then
+            cp -f "${BLOCK_BAK}" "${BLOCK_FILE}"
+            rc-service dnsmasq restart >/dev/null 2>&1 || true
+            "${0}" status
+        else
+            "${0}" update
+        fi
+        ;;
+    disable)
+        rm -f "${BLOCK_FILE}"
+        rc-service dnsmasq restart >/dev/null 2>&1 || true
+        "${0}" status
+        ;;
+    *)
+        echo "Usage: $0 {status|update|enable|disable}" >&2
+        exit 1
+        ;;
+esac

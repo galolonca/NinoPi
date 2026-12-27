@@ -1,0 +1,50 @@
+# R28S-OS U-Boot boot script for FriendlyElec NanoPi R28S (RK3528A)
+
+if test -z "${boot_dev}"; then
+	setenv boot_dev ${devtype}
+fi
+
+if test -z "${boot_dev}"; then
+	setenv boot_dev mmc
+fi
+
+if test -z "${dev_num}"; then
+	setenv dev_num ${devnum}
+	if test -z "${dev_num}"; then
+		setenv dev_num 0
+	fi
+fi
+
+if test -z "${boot_part}"; then
+	setenv boot_part ${dev_num}:1
+fi
+
+if test -z "${console}"; then
+	setenv console ttyS0,1500000n8
+fi
+
+if test -z "${fdtfile}"; then
+	setenv fdtfile rockchip/rk3528-nanopi-r28s.dtb
+fi
+
+if fatload ${boot_dev} ${boot_part} ${scriptaddr} uEnv.txt; then
+	echo "Loading uEnv.txt..."
+	env import -t ${scriptaddr} ${filesize}
+fi
+
+if test -z "${root_partuuid}"; then
+	setenv root_arg /dev/mmcblk0p2
+else
+	setenv root_arg PARTUUID=${root_partuuid}
+fi
+
+setenv bootargs "console=${console} root=${root_arg} rootfstype=ext4 rootwait rw cgroup_enable=memory swapaccount=1 psi=1 ${extra_bootargs}"
+echo "Bootargs: ${bootargs}"
+
+echo "Loading DTB: dtbs/${fdtfile}"
+fatload ${boot_dev} ${boot_part} ${fdt_addr_r} dtbs/${fdtfile}
+
+echo "Loading Kernel: Image"
+fatload ${boot_dev} ${boot_part} ${kernel_addr_r} Image
+
+booti ${kernel_addr_r} - ${fdt_addr_r}

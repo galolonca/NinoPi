@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Backup and restore R28S-OS configuration
+set -euo pipefail
+
+cmd="${1:-}"
+target="${2:-}"
+
+case "${cmd}" in
+    export)
+        [ -n "${target}" ] || target="-"
+        items=()
+        for p in etc/r28s etc/wireguard etc/sing-box etc/openvpn etc/dnsmasq.d etc/hostapd var/lib/r28s/adblock.domains; do
+            [ -e "/${p}" ] && items+=("${p}")
+        done
+        if [ "${target}" = "-" ]; then
+            tar -C / -czf - "${items[@]}"
+        else
+            tar -C / -czf "${target}" "${items[@]}"
+        fi
+        ;;
+    restore)
+        [ -n "${target}" ] && [ -f "${target}" ] || { echo "Usage: $0 restore <backup.tar.gz>" >&2; exit 1; }
+        tar -C / -xzf "${target}"
+        /usr/local/sbin/r28s-netapply || true
+        /usr/local/sbin/r28s-fwapply || true
+        ;;
+    *)
+        echo "Usage: $0 {export [file|-]|restore <file>}" >&2
+        exit 1
+        ;;
+esac

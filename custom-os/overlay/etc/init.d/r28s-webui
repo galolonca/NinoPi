@@ -1,0 +1,37 @@
+#!/sbin/openrc-run
+# R28S-OS lightweight Go WebUI daemon (OOM-protected)
+
+description="R28S-OS Web Management UI"
+
+supervisor=supervise-daemon
+command="/usr/local/bin/r28s-webui"
+command_args="-listen :80 -config /etc/r28s/config.json -auth /etc/r28s/auth.json"
+pidfile="/run/r28s-webui.pid"
+output_log="/var/log/r28s/webui.log"
+error_log="/var/log/r28s/webui.err"
+
+depend() {
+    need localmount r28s-network r28s-firewall
+    after r28s-zram
+}
+
+start_pre() {
+    mkdir -p /var/log/r28s /etc/r28s
+    local port
+    port="$(jq -r '.webui_port // 80' /etc/r28s/config.json 2>/dev/null || echo 80)"
+    case "${port}" in
+        ''|*[!0-9]*) port=80 ;;
+    esac
+    command_args="-listen :${port} -config /etc/r28s/config.json -auth /etc/r28s/auth.json"
+}
+
+start_post() {
+    # Protect router UI from OOM killer when Android container is under memory pressure
+    if [ -f "${pidfile}" ]; then
+        local pid
+        pid="$(cat "${pidfile}" 2>/dev/null || true)"
+        if [ -n "${pid}" ] && [ -w "/proc/${pid}/oom_score_adj" ]; then
+            echo -900 > "/proc/${pid}/oom_score_adj" 2>/dev/null || true
+        fi
+    fi
+}

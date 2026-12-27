@@ -1,0 +1,33 @@
+{
+  "hostname": "r28s-router",
+  "wan_if": "eth0",
+  "wan_mode": "dhcp",
+  "wan_ip": "",
+  "wan_gw": "",
+  "wan_dns": "1.1.1.1,8.8.8.8",
+  "pppoe_user": "",
+  "pppoe_pass": "",
+  "lan_if": "eth1",
+  "lan_ip": "192.168.28.1",
+  "lan_cidr": 24,
+  "dhcp_start": "192.168.28.100",
+  "dhcp_end": "192.168.28.240",
+  "wifi_enabled": false,
+  "wifi_if": "wlan0",
+  "wifi_ssid": "R28S-Router",
+  "wifi_pass": "r28s123456",
+  "wifi_channel": 6,
+  "adblock_enabled": false,
+  "port_forwards": [],
+  "android": {
+    "image": "redroid/redroid:11.0.0-latest",
+    "mem_limit_mb": 720,
+    "width": 540,
+    "height": 960,
+    "dpi": 240,
+    "route_enabled": false,
+    "route_mode": "all",
+    "route_ips": []
+  },
+  "webui_port": 80
+}

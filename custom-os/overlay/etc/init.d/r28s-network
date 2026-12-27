@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+# Apply R28S-OS router network configuration (WAN/LAN/br-lan/DHCP/Wi-Fi)
+
+description="R28S-OS network configurator"
+
+depend() {
+    need localmount r28s-firstboot
+    after udev sysctl
+    before r28s-firewall r28s-webui
+}
+
+start() {
+    ebegin "Applying R28S-OS network configuration"
+    /usr/local/sbin/r28s-netapply >/var/log/r28s/netapply.log 2>&1
+    eend $?
+}
+
+reload() {
+    ebegin "Reloading R28S-OS network configuration"
+    /usr/local/sbin/r28s-netapply >/var/log/r28s/netapply.log 2>&1
+    eend $?
+}

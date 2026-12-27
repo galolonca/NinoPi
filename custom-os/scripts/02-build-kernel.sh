@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Build lean mainline Linux 6.18.67-r28s kernel strictly for NanoPi R28S (RK3528A)
+# Includes binderfs/zram/squashfs/overlayfs/nftables/WireGuard + optional OOT modules:
+#   - amneziawg.ko + awg/awg-quick (best-effort)
+#   - aic8800 SDIO Wi-Fi 6 driver + firmware (best-effort)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "${SCRIPT_DIR}/common.sh"
+
+cos_ensure_dirs
+START_TS="$(date +%s)"
+log "=== [2/5] Building lean Linux ${OS_KVER} kernel for NanoPi R28S ==="
+
+LINUX_TAR="$(find_or_fetch "${LINUX_TARBALL}" "${LINUX_SHA256}" "${LINUX_URL}" "${LINUX_URL_ALT}")"
+
+K_SRC="${COS_SRC_DIR}/linux-${KVER_NUM}"
+rm -rf "${K_SRC}"
+mkdir -p "${K_SRC}"
+tar -xJf "${LINUX_TAR}" -C "${K_SRC}" --strip-components=1
+cd "${K_SRC}"
+
+# Apply Rockchip/R28S patches (reused verbatim from parent repo)
+apply_patch_crlf_safe "${REPO_ROOT}/ipfire-assets/src/patches/linux/aarch64/0001-mmc-core-set-initial-signal-voltage-on-power-off.patch" 1
+apply_patch_crlf_safe "${REPO_ROOT}/ipfire-assets/src/patches/linux/aarch64/0002-pcie-rockchip-host-try-again-if-training-fail.patch" 1
+apply_patch_crlf_safe "${REPO_ROOT}/patches/linux/0009-rockchip-rk3528-nanopi-r28s.patch" 1
+
+# Generate lean R28S config from arm64 defconfig + fragment
+FRAG="${COS_DIR}/config/kernel/r28s-router.fragment"
+[ -f "${FRAG}" ] || die "Missing kernel fragment: ${FRAG}"
+
+make ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" defconfig
+./scripts/kconfig/merge_config.sh -m .config "${FRAG}"
+make ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" olddefconfig
+
+# Assert critical symbols are enabled and major bloat is disabled
+assert_sym() {
+    local expr="$1"
+    grep -qE "^${expr}$" .config || die "Kernel config assertion failed: expected '${expr}'"
+}
+assert_off() {
+    local sym="$1"
+    if grep -qE "^${sym}=[ym]$" .config; then
+        die "Kernel config bloat assertion failed: expected ${sym} disabled"
+    fi
+}
+
+assert_sym 'CONFIG_ARCH_ROCKCHIP=y'
+assert_sym 'CONFIG_MMC_SDHCI_OF_DWCMSHC=y'
+assert_sym 'CONFIG_DWMAC_ROCKCHIP=y'
+assert_sym 'CONFIG_R8169=y'
+assert_sym 'CONFIG_EXT4_FS=y'
+assert_sym 'CONFIG_VFAT_FS=y'
+assert_sym 'CONFIG_ANDROID_BINDER_IPC=y'
+assert_sym 'CONFIG_ANDROID_BINDERFS=y'
+assert_sym 'CONFIG_ZRAM=y'
+assert_sym 'CONFIG_NF_TABLES=y'
+assert_sym 'CONFIG_WIREGUARD=y'
+assert_sym 'CONFIG_SQUASHFS=y'
+assert_sym 'CONFIG_OVERLAY_FS=y'
+assert_sym 'CONFIG_PSI=y'
+assert_off 'CONFIG_DRM'
+assert_off 'CONFIG_SOUND'
+assert_off 'CONFIG_MEDIA_SUPPORT'
+assert_off 'CONFIG_ATA'
+assert_off 'CONFIG_KVM'
+assert_off 'CONFIG_NET_VENDOR_INTEL'
+assert_off 'CONFIG_NET_VENDOR_MELLANOX'
+
+EN_COUNT="$(grep -cE '^CONFIG_[A-Z0-9_]+=[ym]$' .config || true)"
+MOD_COUNT="$(grep -cE '^CONFIG_[A-Z0-9_]+=m$' .config || true)"
+log "Lean kernel config validated: ${EN_COUNT} enabled symbols (${MOD_COUNT} modules)"
+
+# Compile kernel Image, DTBs, and modules
+make ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" -j"${JOBS}" \
+    Image rockchip/rk3528-nanopi-r28s.dtb rockchip/rk3528-nanopi-zero2.dtb modules
+
+K_ART="${COS_ART_DIR}/kernel"
+rm -rf "${K_ART}"
+mkdir -p "${K_ART}/boot/dtbs/rockchip" "${K_ART}/modules" "${K_ART}/oot-bin" "${K_ART}/firmware"
+
+cp -f arch/arm64/boot/Image "${K_ART}/boot/Image"
+cp -f arch/arm64/boot/dts/rockchip/rk3528-nanopi-r28s.dtb "${K_ART}/boot/dtbs/rockchip/"
+cp -f arch/arm64/boot/dts/rockchip/rk3528-nanopi-zero2.dtb "${K_ART}/boot/dtbs/rockchip/"
+cp -f .config "${K_ART}/kernel.config"
+
+make ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" \
+    INSTALL_MOD_PATH="${K_ART}/modules" \
+    INSTALL_MOD_STRIP=1 \
+    modules_install
+
+ACTUAL_KREL="$(make -s ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" kernelrelease)"
+log "Kernel release string: ${ACTUAL_KREL}"
+printf '%s\n' "${ACTUAL_KREL}" > "${K_ART}/kernelrelease.txt"
+
+OOT_LOG="${K_ART}/oot-modules.txt"
+: > "${OOT_LOG}"
+
+# ---------------------------------------------------------------------------
+# Best-effort out-of-tree module 1: AmneziaWG (amneziawg.ko + awg/awg-quick)
+# ---------------------------------------------------------------------------
+if [ "${BUILD_AMNEZIAWG}" = "1" ]; then
+    log "Attempting out-of-tree AmneziaWG build against Linux ${ACTUAL_KREL} ..."
+    AWG_DIR="${COS_SRC_DIR}/amneziawg-kmod"
+    AWG_TOOLS_DIR="${COS_SRC_DIR}/amneziawg-tools"
+    rm -rf "${AWG_DIR}" "${AWG_TOOLS_DIR}"
+    if git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-linux-kernel-module.git "${AWG_DIR}" 2>&1 \
+        && make -C "${K_SRC}" M="${AWG_DIR}/src" ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" -j"${JOBS}" modules 2>&1; then
+        mkdir -p "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra"
+        find "${AWG_DIR}/src" -name 'amneziawg.ko' -exec cp -f {} "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra/" \;
+        echo "amneziawg.ko: BUILT" >> "${OOT_LOG}"
+        if git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-tools.git "${AWG_TOOLS_DIR}" 2>&1 \
+            && make -C "${AWG_TOOLS_DIR}/src" CC="${OS_CROSS_COMPILE}gcc" -j"${JOBS}" 2>&1; then
+            cp -f "${AWG_TOOLS_DIR}/src/wg" "${K_ART}/oot-bin/awg"
+            cp -f "${AWG_TOOLS_DIR}/src/wg-quick/linux.bash" "${K_ART}/oot-bin/awg-quick"
+            sed -i 's/\bwg\b/awg/g' "${K_ART}/oot-bin/awg-quick" || true
+            chmod 0755 "${K_ART}/oot-bin/awg" "${K_ART}/oot-bin/awg-quick"
+            echo "amneziawg-tools: BUILT" >> "${OOT_LOG}"
+        else
+            warn "amneziawg-tools build failed (non-fatal)"
+            echo "amneziawg-tools: FAILED" >> "${OOT_LOG}"
+        fi
+    else
+        warn "amneziawg.ko build failed against ${ACTUAL_KREL} (non-fatal; WireGuard + sing-box remain available)"
+        echo "amneziawg.ko: FAILED" >> "${OOT_LOG}"
+    fi
+else
+    echo "amneziawg: SKIPPED" >> "${OOT_LOG}"
+fi
+
+# ---------------------------------------------------------------------------
+# Best-effort out-of-tree module 2: AIC8800D80 SDIO Wi-Fi 6 driver + firmware
+# ---------------------------------------------------------------------------
+if [ "${BUILD_AIC8800}" = "1" ]; then
+    log "Attempting out-of-tree AIC8800 SDIO Wi-Fi 6 build against Linux ${ACTUAL_KREL} ..."
+    AIC_DIR="${COS_SRC_DIR}/aic8800"
+    rm -rf "${AIC_DIR}"
+    if git clone --depth 1 https://github.com/radxa-pkg/aic8800.git "${AIC_DIR}" 2>&1; then
+        AIC_SDIO_SRC="${AIC_DIR}/src/SDIO/driver_fw/driver/aic8800"
+        AIC_FW_SRC="${AIC_DIR}/src/SDIO/driver_fw/fw"
+        if [ -d "${AIC_SDIO_SRC}" ] \
+            && make -C "${K_SRC}" M="${AIC_SDIO_SRC}" ARCH=arm64 CROSS_COMPILE="${OS_CROSS_COMPILE}" \
+                CONFIG_PLATFORM_ROCKCHIP=y CONFIG_AIC_LOADFW_SUPPORT=y -j"${JOBS}" modules 2>&1; then
+            mkdir -p "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra/aic8800"
+            find "${AIC_SDIO_SRC}" -name '*.ko' -exec cp -f {} "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra/aic8800/" \;
+            if [ -d "${AIC_FW_SRC}" ]; then
+                cp -rf "${AIC_FW_SRC}/." "${K_ART}/firmware/"
+            fi
+            echo "aic8800-sdio: BUILT" >> "${OOT_LOG}"
+        else
+            warn "aic8800 SDIO module build failed against ${ACTUAL_KREL} (non-fatal; Ethernet + USB Wi-Fi remain available)"
+            echo "aic8800-sdio: FAILED" >> "${OOT_LOG}"
+        fi
+    else
+        warn "aic8800 repo clone failed (non-fatal)"
+        echo "aic8800-sdio: CLONE_FAILED" >> "${OOT_LOG}"
+    fi
+else
+    echo "aic8800-sdio: SKIPPED" >> "${OOT_LOG}"
+fi
+
+# Strip extra OOT modules cleanly (not signed)
+find "${K_ART}/modules/lib/modules/${ACTUAL_KREL}" -name '*.ko' -exec "${OS_CROSS_COMPILE}strip" --strip-debug {} + 2>/dev/null || true
+
+MOD_BUILT="$(find "${K_ART}/modules/lib/modules/${ACTUAL_KREL}" -name '*.ko' | wc -l | tr -d ' ')"
+MOD_SIZE="$(du -sh "${K_ART}/modules/lib/modules/${ACTUAL_KREL}" | awk '{print $1}')"
+log "Kernel modules installed: ${MOD_BUILT} files (${MOD_SIZE})"
+cat "${OOT_LOG}"
+
+if [ "${CLEAN_SRC}" -eq 1 ]; then
+    cd /
+    rm -rf "${K_SRC}" "${COS_SRC_DIR}/amneziawg-kmod" "${COS_SRC_DIR}/amneziawg-tools" "${COS_SRC_DIR}/aic8800"
+fi
+
+log "Lean Linux ${ACTUAL_KREL} build COMPLETE in $(( $(date +%s) - START_TS ))s -> ${K_ART}"

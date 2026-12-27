@@ -1,0 +1,40 @@
+#!/sbin/openrc-run
+# Configure compressed zram swap (zstd) and mount Android binderfs
+
+description="R28S-OS zram0 swap (640 MiB zstd) and binderfs mount"
+
+depend() {
+    need localmount
+    before r28s-webui docker
+}
+
+start() {
+    ebegin "Starting zram swap and binderfs"
+
+    if [ -e /dev/zram0 ] && ! grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null; then
+        echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+        if grep -qw zstd /sys/block/zram0/comp_algorithm 2>/dev/null; then
+            echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+        fi
+        # 640 MiB compressed RAM swap tuned for 1 GB NanoPi R28S
+        echo 671088640 > /sys/block/zram0/disksize 2>/dev/null || true
+        mkswap -L r28s-zram /dev/zram0 >/dev/null 2>&1 || true
+        swapon -p 100 /dev/zram0 2>/dev/null || true
+    fi
+
+    mkdir -p /dev/binderfs
+    if ! mountpoint -q /dev/binderfs 2>/dev/null; then
+        mount -t binder binder /dev/binderfs 2>/dev/null || true
+    fi
+    chmod 0666 /dev/binderfs/*binder 2>/dev/null || true
+
+    eend 0
+}
+
+stop() {
+    ebegin "Stopping zram swap"
+    if grep -q '^/dev/zram0 ' /proc/swaps 2>/dev/null; then
+        swapoff /dev/zram0 2>/dev/null || true
+    fi
+    eend 0
+}

@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# Apply R28S-OS nftables firewall, NAT, flowtable offload, and VPN rules
+
+description="R28S-OS nftables firewall and NAT"
+
+depend() {
+    need localmount r28s-network
+    before r28s-webui
+}
+
+start() {
+    ebegin "Loading R28S-OS nftables rules"
+    /usr/local/sbin/r28s-fwapply >/var/log/r28s/fwapply.log 2>&1
+    eend $?
+}
+
+reload() {
+    ebegin "Reloading R28S-OS nftables rules"
+    /usr/local/sbin/r28s-fwapply >/var/log/r28s/fwapply.log 2>&1
+    eend $?
+}
+
+stop() {
+    ebegin "Flushing R28S-OS nftables table"
+    nft delete table inet r28s 2>/dev/null || true
+    eend 0
+}
