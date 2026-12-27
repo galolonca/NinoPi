@@ -22,7 +22,7 @@
 3. Открой в браузере: `http://192.168.10.1`
    - Логин: `admin`
    - Пароль по умолчанию: `r28s-admin` *(сразу смени во вкладке «Система»!)*
-4. SSH: `ssh root@192.168.10.1` (пароль `r28s-admin`), UART0: `1500000 8N1`.
+4. SSH: `ssh root@192.168.10.1` (без пароля; можно задать командой `passwd`), UART0: `1500000 8N1` (авто-вход `root` без пароля).
 
 ## Сборка в GitHub Actions
 В репозитории настроен workflow **Build R28S-OS Custom Router (Alpine + WebUI + APK Sandbox)** (`.github/workflows/build-r28s-custom-os.yml`) на нативных ARM64-раннерах `ubuntu-24.04-arm`:

@@ -173,7 +173,7 @@ log "Installing Alpine ${ALPINE_BRANCH} router & Android sandbox packages ..."
 chroot "${MNT}" /sbin/apk update
 chroot "${MNT}" /sbin/apk add --no-cache \
     alpine-base openrc eudev eudev-openrc kmod busybox-static \
-    ca-certificates tzdata bash shadow sudo openssh chrony \
+    ca-certificates tzdata bash shadow sudo openssh chrony brotli-libs \
     iproute2 iproute2-tc nftables iptables iptables-legacy ipset conntrack-tools \
     ethtool bridge-utils ppp ppp-pppoe vlan iputils \
     dnsmasq hostapd wpa_supplicant iw wireless-regdb \
@@ -309,21 +309,29 @@ EOF
 printf '%s\n' "r28s-router" > "${MNT}/etc/hostname"
 printf 'R28S-OS %s (Alpine %s / Linux %s) — NanoPi R28S\n' "${OS_VER}" "${ALPINE_BRANCH}" "${ACTUAL_KREL}" > "${MNT}/etc/os-release-r28s"
 
-# Serial console @ 1500000 baud for RK3528A UART0
+# Serial console @ 1500000 baud with passwordless root auto-login for RK3528A UART0
 if grep -q 'ttyS0' "${MNT}/etc/inittab"; then
-    sed -i 's|^.*ttyS0.*$|ttyS0::respawn:/sbin/getty -L 1500000 ttyS0 vt100|' "${MNT}/etc/inittab"
+    sed -i 's|^.*ttyS0.*$|ttyS0::respawn:/sbin/getty -L -n -l /usr/local/sbin/r28s-autologin 1500000 ttyS0 vt100|' "${MNT}/etc/inittab"
 else
-    printf 'ttyS0::respawn:/sbin/getty -L 1500000 ttyS0 vt100\n' >> "${MNT}/etc/inittab"
+    printf 'ttyS0::respawn:/sbin/getty -L -n -l /usr/local/sbin/r28s-autologin 1500000 ttyS0 vt100\n' >> "${MNT}/etc/inittab"
 fi
 
-# Allow root SSH login for initial setup (change default password after first boot)
+# Allow passwordless root SSH login (user can set a password later with passwd)
 if [ -f "${MNT}/etc/ssh/sshd_config" ]; then
     sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' "${MNT}/etc/ssh/sshd_config"
     sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' "${MNT}/etc/ssh/sshd_config"
+    if grep -q '^#*PermitEmptyPasswords' "${MNT}/etc/ssh/sshd_config"; then
+        sed -i 's/^#*PermitEmptyPasswords.*/PermitEmptyPasswords yes/' "${MNT}/etc/ssh/sshd_config"
+    else
+        printf 'PermitEmptyPasswords yes\n' >> "${MNT}/etc/ssh/sshd_config"
+    fi
 fi
 
-# Set default root password (documented; user should change immediately)
-chroot "${MNT}" /bin/sh -c "printf 'root:r28s-admin\n' | chpasswd"
+# Remove root password so UART console and SSH require no password
+chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin passwd -d root
+
+# Verify chronyd links cleanly against libgnutls/libbrotlienc inside target rootfs
+chroot "${MNT}" /usr/sbin/chronyd -v || chroot "${MNT}" /usr/sbin/chronyd --version
 
 # Run depmod inside target rootfs
 chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin depmod -a "${ACTUAL_KREL}"

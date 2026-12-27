@@ -135,6 +135,6 @@ jobs:
           body: |
             Custom lightweight Alpine Linux v3.23 (aarch64) router OS for FriendlyElec NanoPi R28S (1 GB RAM).
             - Default WebUI: http://192.168.10.1 (admin / r28s-admin)
-            - Default SSH: root@192.168.10.1 (r28s-admin)
+            - Default SSH: root@192.168.10.1 (passwordless; UART0 autologin as root)
             - See verify-r28s-os.log and oot-modules.txt in attached files.
           files: release-bundle/*
