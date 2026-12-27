@@ -244,9 +244,9 @@ async function loadConfig() {
     $("cfg-pppoe-user").value = currentCfg.pppoe_user || "";
     $("cfg-pppoe-pass").value = currentCfg.pppoe_pass || "";
     $("cfg-lan-if").value = currentCfg.lan_if || "eth1";
-    $("cfg-lan-ip").value = currentCfg.lan_ip || "192.168.28.1";
-    $("cfg-dhcp-start").value = currentCfg.dhcp_start || "192.168.28.100";
-    $("cfg-dhcp-end").value = currentCfg.dhcp_end || "192.168.28.240";
+    $("cfg-lan-ip").value = currentCfg.lan_ip || "192.168.50.1";
+    $("cfg-dhcp-start").value = currentCfg.dhcp_start || "192.168.50.100";
+    $("cfg-dhcp-end").value = currentCfg.dhcp_end || "192.168.50.240";
     $("cfg-wifi-en").checked = !!currentCfg.wifi_enabled;
     $("cfg-wifi-ssid").value = currentCfg.wifi_ssid || "R28S-Router";
     $("cfg-wifi-ch").value = currentCfg.wifi_channel || 6;

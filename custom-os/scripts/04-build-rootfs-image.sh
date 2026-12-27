@@ -172,7 +172,7 @@ fi
 log "Installing Alpine ${ALPINE_BRANCH} router & Android sandbox packages ..."
 chroot "${MNT}" /sbin/apk update
 chroot "${MNT}" /sbin/apk add --no-cache \
-    alpine-base openrc eudev eudev-openrc kmod \
+    alpine-base openrc eudev eudev-openrc kmod busybox-static \
     ca-certificates tzdata bash shadow sudo openssh chrony \
     iproute2 iproute2-tc nftables iptables iptables-legacy ipset conntrack-tools \
     ethtool bridge-utils ppp ppp-pppoe vlan iputils \
@@ -213,8 +213,72 @@ cp -af "${COS_DIR}/overlay/." "${MNT}/"
 chmod 0755 "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*
 cp -f "${K_ART}/oot-modules.txt" "${MNT}/etc/r28s/oot-modules.txt"
 
+# Build tiny self-contained BusyBox initramfs (boots by LABEL, then PARTUUID, then mmcblk fallback)
+log "Building self-contained BusyBox initramfs (/boot/initrd.img + /boot/uInit) ..."
+[ -x "${MNT}/bin/busybox.static" ] || die "Missing ${MNT}/bin/busybox.static from busybox-static package"
+INITRD_DIR="$(mktemp -d "${COS_WORK_DIR}/initrd.XXXXXX")"
+mkdir -p "${INITRD_DIR}/bin" "${INITRD_DIR}/sbin" "${INITRD_DIR}/dev" "${INITRD_DIR}/proc" "${INITRD_DIR}/sys" "${INITRD_DIR}/newroot"
+cp -f "${MNT}/bin/busybox.static" "${INITRD_DIR}/bin/busybox"
+chmod 0755 "${INITRD_DIR}/bin/busybox"
+ln -sf busybox "${INITRD_DIR}/bin/sh"
+
+cat > "${INITRD_DIR}/init" <<'INITEOF'
+#!/bin/sh
+PATH=/bin:/sbin
+export PATH
+
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+
+log() {
+    echo "[R28S-INITRD] $*" > /dev/console 2>/dev/null || echo "[R28S-INITRD] $*"
+}
+
+log "Starting rootfs lookup (LABEL=R28SROOT -> PARTUUID=28520000-02 -> mmcblk1p2/mmcblk0p2)..."
+
+ROOT_DEV=""
+i=0
+while [ "$i" -lt 30 ]; do
+    for cand in \
+        "$(/bin/busybox findfs LABEL=R28SROOT 2>/dev/null || true)" \
+        "$(/bin/busybox findfs PARTUUID=28520000-02 2>/dev/null || true)" \
+        "/dev/mmcblk1p2" \
+        "/dev/mmcblk0p2"; do
+        [ -n "$cand" ] && [ -b "$cand" ] || continue
+        if /bin/busybox mount -t ext4 -o rw "$cand" /newroot 2>/dev/null; then
+            if [ -x /newroot/sbin/init ]; then
+                ROOT_DEV="$cand"
+                break 2
+            fi
+            /bin/busybox umount /newroot 2>/dev/null || true
+        fi
+    done
+    /bin/busybox sleep 0.5
+    i=$((i + 1))
+done
+
+if [ -z "$ROOT_DEV" ]; then
+    log "ERROR: Failed to locate/mount R28S-OS rootfs!"
+    log "Available block devices:"
+    /bin/busybox ls -la /dev/mmcblk* > /dev/console 2>&1 || true
+    /bin/busybox cat /proc/partitions > /dev/console 2>&1 || true
+    exec /bin/sh </dev/console >/dev/console 2>&1
+fi
+
+log "Mounted $ROOT_DEV -> /newroot, switching root..."
+/bin/busybox umount /proc /sys /dev 2>/dev/null || true
+exec /bin/busybox switch_root /newroot /sbin/init
+INITEOF
+chmod 0755 "${INITRD_DIR}/init"
+
+(cd "${INITRD_DIR}" && find . -print0 | cpio --null -H newc -o --quiet | gzip -9 > "${MNT}/boot/initrd.img")
+rm -rf "${INITRD_DIR}"
+"${MKIMAGE}" -A arm64 -O linux -T ramdisk -C gzip -n "R28S-OS initrd" -d "${MNT}/boot/initrd.img" "${MNT}/boot/uInit" >/dev/null
+
 # Boot files: uEnv.txt, boot.scr, extlinux/extlinux.conf
 cat > "${MNT}/boot/uEnv.txt" <<EOF
+root_label=R28SROOT
 root_partuuid=${ACTUAL_PARTUUID}
 console=ttyS0,1500000n8
 fdtfile=rockchip/rk3528-nanopi-r28s.dtb
@@ -230,15 +294,16 @@ TIMEOUT 10
 LABEL r28s-os
     MENU LABEL R28S-OS ${OS_VER} (Linux ${ACTUAL_KREL})
     LINUX /Image
+    INITRD /initrd.img
     FDT /dtbs/rockchip/rk3528-nanopi-r28s.dtb
-    APPEND console=ttyS0,1500000n8 root=PARTUUID=${ACTUAL_PARTUUID} rootfstype=ext4 rootwait rw cgroup_enable=memory swapaccount=1 psi=1
+    APPEND console=ttyS0,1500000n8 root=LABEL=R28SROOT rootfstype=ext4 rootwait rw cgroup_enable=memory swapaccount=1 psi=1
 EOF
 
 # Core system config files
 cat > "${MNT}/etc/fstab" <<EOF
-PARTUUID=${ACTUAL_PARTUUID}  /      ext4  defaults,noatime,errors=remount-ro  0  1
-LABEL=R28SBOOT               /boot  vfat  defaults,utf8                       0  2
-tmpfs                        /tmp   tmpfs defaults,nosuid,nodev,size=192m     0  0
+LABEL=R28SROOT  /      ext4  defaults,noatime,errors=remount-ro  0  1
+LABEL=R28SBOOT  /boot  vfat  defaults,utf8                       0  2
+tmpfs           /tmp   tmpfs defaults,nosuid,nodev,size=192m     0  0
 EOF
 
 printf '%s\n' "r28s-router" > "${MNT}/etc/hostname"

@@ -19,10 +19,10 @@
 ## Первый вход после прошивки
 1. Запиши `r28s-os-1.0.0-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **BalenaEtcher** / **Raspberry Pi Imager**.
 2. Вставь карту в NanoPi R28S (LAN-порт — `eth1`, WAN-порт — `eth0`).
-3. Открой в браузере: `http://192.168.28.1`
+3. Открой в браузере: `http://192.168.50.1`
    - Логин: `admin`
    - Пароль по умолчанию: `r28s-admin` *(сразу смени во вкладке «Система»!)*
-4. SSH: `ssh root@192.168.28.1` (пароль `r28s-admin`), UART0: `1500000 8N1`.
+4. SSH: `ssh root@192.168.50.1` (пароль `r28s-admin`), UART0: `1500000 8N1`.
 
 ## Сборка в GitHub Actions
 В репозитории настроен workflow **Build R28S-OS Custom Router (Alpine + WebUI + APK Sandbox)** (`.github/workflows/build-r28s-custom-os.yml`) на нативных ARM64-раннерах `ubuntu-24.04-arm`:

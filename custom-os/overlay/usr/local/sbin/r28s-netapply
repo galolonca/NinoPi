@@ -14,10 +14,10 @@ WAN_DNS="$(jq -r '.wan_dns // "1.1.1.1,8.8.8.8"' "${CFG}")"
 PPPOE_USER="$(jq -r '.pppoe_user // ""' "${CFG}")"
 PPPOE_PASS="$(jq -r '.pppoe_pass // ""' "${CFG}")"
 LAN_IF="$(jq -r '.lan_if // "eth1"' "${CFG}")"
-LAN_IP="$(jq -r '.lan_ip // "192.168.28.1"' "${CFG}")"
+LAN_IP="$(jq -r '.lan_ip // "192.168.50.1"' "${CFG}")"
 LAN_CIDR="$(jq -r '.lan_cidr // 24' "${CFG}")"
-DHCP_START="$(jq -r '.dhcp_start // "192.168.28.100"' "${CFG}")"
-DHCP_END="$(jq -r '.dhcp_end // "192.168.28.240"' "${CFG}")"
+DHCP_START="$(jq -r '.dhcp_start // "192.168.50.100"' "${CFG}")"
+DHCP_END="$(jq -r '.dhcp_end // "192.168.50.240"' "${CFG}")"
 WIFI_EN="$(jq -r '.wifi_enabled // false' "${CFG}")"
 WIFI_IF="$(jq -r '.wifi_if // "wlan0"' "${CFG}")"
 WIFI_SSID="$(jq -r '.wifi_ssid // "R28S-Router"' "${CFG}")"
@@ -164,3 +164,19 @@ EOF
 
 # Keep sysctl router tuning applied
 sysctl -p /etc/sysctl.d/99-r28s-router.conf >/dev/null 2>&1 || true
+
+# Print clear network & WebUI banner to UART console (/dev/console)
+if [ -w /dev/console ]; then
+    WAN_CUR="$(ip -4 -o addr show dev "${WAN_IF}" 2>/dev/null | awk '{print $4}' | head -n1 || echo 'pending')"
+    {
+        echo ""
+        echo "=================================================="
+        echo "  R28S-OS Ready (${HOSTNAME_VAL})"
+        echo "  LAN (br-lan / ${LAN_IF}): http://${LAN_IP}/"
+        echo "  WAN (${WAN_IF}): ${WAN_CUR:-pending}"
+        echo "  WebUI login: admin / r28s-admin"
+        echo "  SSH login:   root  / r28s-admin"
+        echo "=================================================="
+        echo ""
+    } > /dev/console 2>/dev/null || true
+fi

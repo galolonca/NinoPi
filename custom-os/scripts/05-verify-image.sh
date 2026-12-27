@@ -67,23 +67,28 @@ KM="$(dd if="${MNT}/boot/Image" bs=1 skip=56 count=4 status=none 2>/dev/null | o
 DM="$(dd if="${MNT}/boot/dtbs/rockchip/rk3528-nanopi-r28s.dtb" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
 [ "${DM}" = "d00dfeed" ] && ok "4/10 DTB rk3528-nanopi-r28s.dtb FDT magic OK" || bad "4/10 DTB magic=${DM}"
 
-# 5. boot.scr uImage magic + uEnv.txt / extlinux.conf PARTUUID consistency
+# 5. boot.scr/uInit/initrd.img magic + extlinux.conf LABEL=R28SROOT check
 SM="$(dd if="${MNT}/boot/boot.scr" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
-PU_UENV="$(grep '^root_partuuid=' "${MNT}/boot/uEnv.txt" 2>/dev/null | cut -d= -f2 || true)"
-if [ "${SM}" = "27051956" ] && [ -n "${PU_UENV}" ] && grep -q "PARTUUID=${PU_UENV}" "${MNT}/boot/extlinux/extlinux.conf" 2>/dev/null; then
-    ok "5/10 boot.scr/uEnv.txt/extlinux.conf valid (PARTUUID=${PU_UENV})"
+UM="$(dd if="${MNT}/boot/uInit" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
+IM="$(dd if="${MNT}/boot/initrd.img" bs=1 count=2 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
+if [ "${SM}" = "27051956" ] && [ "${UM}" = "27051956" ] && [ "${IM}" = "1f8b" ] \
+    && grep -q 'INITRD /initrd.img' "${MNT}/boot/extlinux/extlinux.conf" 2>/dev/null \
+    && grep -q 'root=LABEL=R28SROOT' "${MNT}/boot/extlinux/extlinux.conf" 2>/dev/null; then
+    ok "5/10 boot.scr/uInit/initrd.img/extlinux.conf valid (LABEL=R28SROOT)"
 else
-    bad "5/10 Boot metadata mismatch (boot.scr=${SM}, partuuid=${PU_UENV})"
+    bad "5/10 Boot metadata mismatch (boot.scr=${SM}, uInit=${UM}, initrd=${IM})"
 fi
 
-# 6. Lean kernel config assertions (Android binder + zram + nftables ON; DRM/SOUND/MEDIA OFF)
+# 6. Lean kernel config assertions (initrd/reset-gpio/binder/zram/nftables ON; DRM/SOUND/MEDIA OFF)
 if [ -s "${K_CFG}" ] \
+    && grep -q '^CONFIG_BLK_DEV_INITRD=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_RESET_GPIO=y$' "${K_CFG}" \
     && grep -q '^CONFIG_ANDROID_BINDER_IPC=y$' "${K_CFG}" \
     && grep -q '^CONFIG_ANDROID_BINDERFS=y$' "${K_CFG}" \
     && grep -q '^CONFIG_ZRAM=y$' "${K_CFG}" \
     && grep -q '^CONFIG_NF_TABLES=y$' "${K_CFG}" \
     && ! grep -qE '^CONFIG_(DRM|SOUND|MEDIA_SUPPORT)=[ym]$' "${K_CFG}"; then
-    ok "6/10 Kernel config verified (binderfs/zram/nftables ON; DRM/SOUND/MEDIA OFF)"
+    ok "6/10 Kernel config verified (initrd/reset-gpio/binderfs/zram/nftables ON; DRM/SOUND/MEDIA OFF)"
 else
     bad "6/10 Kernel config check failed"
 fi

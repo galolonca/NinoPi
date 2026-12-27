@@ -32,10 +32,10 @@ if fatload ${boot_dev} ${boot_part} ${scriptaddr} uEnv.txt; then
 	env import -t ${scriptaddr} ${filesize}
 fi
 
-if test -z "${root_partuuid}"; then
-	setenv root_arg /dev/mmcblk0p2
+if test -z "${root_label}"; then
+	setenv root_arg LABEL=R28SROOT
 else
-	setenv root_arg PARTUUID=${root_partuuid}
+	setenv root_arg LABEL=${root_label}
 fi
 
 setenv bootargs "console=${console} root=${root_arg} rootfstype=ext4 rootwait rw cgroup_enable=memory swapaccount=1 psi=1 ${extra_bootargs}"
@@ -47,4 +47,10 @@ fatload ${boot_dev} ${boot_part} ${fdt_addr_r} dtbs/${fdtfile}
 echo "Loading Kernel: Image"
 fatload ${boot_dev} ${boot_part} ${kernel_addr_r} Image
 
-booti ${kernel_addr_r} - ${fdt_addr_r}
+if fatload ${boot_dev} ${boot_part} ${ramdisk_addr_r} uInit; then
+	echo "Loading initramfs: uInit"
+	booti ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}
+else
+	echo "No uInit found; booting kernel directly"
+	booti ${kernel_addr_r} - ${fdt_addr_r}
+fi

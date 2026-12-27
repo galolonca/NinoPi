@@ -47,6 +47,8 @@ assert_off() {
 
 assert_sym 'CONFIG_ARCH_ROCKCHIP=y'
 assert_sym 'CONFIG_MMC_SDHCI_OF_DWCMSHC=y'
+assert_sym 'CONFIG_BLK_DEV_INITRD=y'
+assert_sym 'CONFIG_RESET_GPIO=y'
 assert_sym 'CONFIG_DWMAC_ROCKCHIP=y'
 assert_sym 'CONFIG_R8169=y'
 assert_sym 'CONFIG_EXT4_FS=y'

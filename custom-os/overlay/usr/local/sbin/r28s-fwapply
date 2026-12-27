@@ -86,8 +86,9 @@ table inet r28s {
         iifname "tun*" accept
         iifname "br-*" accept
 
-        # Allow SSH/DHCP client replies on WAN; block everything else unsolicited
+        # Allow SSH/DHCP client replies on WAN and WebUI from private RFC1918 WAN subnets only
         iifname "${WAN_EGRESS}" udp sport 67 udp dport 68 accept
+        iifname "${WAN_EGRESS}" ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } tcp dport 80 accept
         iifname "${WAN_EGRESS}" tcp dport 22 limit rate 6/minute burst 10 packets accept
     }
 
