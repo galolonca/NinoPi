@@ -61,9 +61,18 @@
             <div id="st-services" class="chips"></div>
           </div>
         </div>
-        <div class="card">
+        <div class="card" style="margin-bottom:14px">
           <h3 data-i18n="dash_leases">Подключённые устройства (DHCP)</h3>
           <table class="tbl"><thead><tr><th>Имя</th><th>IP</th><th>MAC</th></tr></thead><tbody id="tbl-leases"></tbody></table>
+        </div>
+        <div class="card">
+          <div class="row between" style="margin-bottom:8px">
+            <h3 style="margin:0" data-i18n="dash_usb">USB-хабы и подключённые устройства</h3>
+            <span id="dash-usb-badge" class="badge">—</span>
+          </div>
+          <div class="tbl-scroll">
+            <table class="tbl"><thead><tr><th>Порт</th><th>Устройство</th><th>Тип</th><th>Скорость / Питание</th><th>Драйвер / Ресурс</th></tr></thead><tbody id="tbl-usb"></tbody></table>
+          </div>
         </div>
       </section>
 
@@ -581,12 +590,12 @@
                   <text id="svg-wifi-stat" x="502" y="257" text-anchor="middle" fill="#8f98ad" font-size="10">wlan0 • off</text>
                 </g>
 
-                <!-- USB-C Power / OTG (bottom center) -->
+                <!-- USB-C Power / Host / Hub (bottom center) -->
                 <g class="board-port" data-port="usb" tabindex="0">
                   <rect x="248" y="248" width="144" height="58" rx="9" fill="#1c2436" stroke="#3b4a68" stroke-width="2"/>
                   <rect x="292" y="284" width="56" height="14" rx="7" fill="#090c12" stroke="#64748b" stroke-width="1.8"/>
                   <circle id="svg-led-usb" cx="268" cy="268" r="5" fill="#2ec27e"/>
-                  <text x="320" y="268" text-anchor="middle" fill="#e6e9f2" font-size="11" font-weight="700">USB-C (5V / OTG)</text>
+                  <text x="320" y="268" text-anchor="middle" fill="#e6e9f2" font-size="11" font-weight="700">USB-C (Host / Hub)</text>
                   <text id="svg-usb-stat" x="320" y="280" text-anchor="middle" fill="#8f98ad" font-size="9">0 устройств</text>
                 </g>
 
@@ -653,8 +662,13 @@
             </div>
 
             <div id="insp-usb" class="insp-pane">
-              <p class="muted small">Подключённые USB-устройства (модемы, адаптеры Ethernet, флешки):</p>
-              <div id="insp-usb-list" class="tile-list"></div>
+              <div class="row between wrap" style="gap:8px;margin-bottom:8px">
+                <span id="insp-usb-host-status" class="badge">—</span>
+                <button class="btn sm" id="btn-usb-lsusb">lsusb -t</button>
+              </div>
+              <p class="muted small" style="margin:0 0 8px" data-i18n="net_usb_title">USB-хабы и подключённые устройства (модемы, Ethernet, Wi-Fi, флешки):</p>
+              <div id="insp-usb-list" class="usb-tree"></div>
+              <div class="usb-tip muted small">На NanoPi R28S порт USB-C совмещён с питанием 5V — для подключения флешек, модемов, Wi-Fi и Ethernet используйте USB-C хаб с внешним питанием (PD/5V).</div>
             </div>
 
             <div id="insp-storage" class="insp-pane">
@@ -699,6 +713,8 @@
               <option value="traceroute">MTR / Traceroute</option>
               <option value="dns">DNS lookup (dig)</option>
               <option value="wol">Wake-on-LAN (MAC)</option>
+              <option value="lsusb" data-i18n="diag_lsusb">USB-дерево (lsusb)</option>
+              <option value="lsblk" data-i18n="diag_lsblk">Диски и USB-накопители (lsblk)</option>
             </select>
             <input id="diag-target" class="grow" placeholder="1.1.1.1 или AA:BB:CC:DD:EE:FF" />
             <button class="btn primary" id="btn-diag-run" data-i18n="diag_run">Выполнить</button>

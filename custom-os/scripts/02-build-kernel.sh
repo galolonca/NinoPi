@@ -24,6 +24,7 @@ cd "${K_SRC}"
 apply_patch_crlf_safe "${REPO_ROOT}/ipfire-assets/src/patches/linux/aarch64/0001-mmc-core-set-initial-signal-voltage-on-power-off.patch" 1
 apply_patch_crlf_safe "${REPO_ROOT}/ipfire-assets/src/patches/linux/aarch64/0002-pcie-rockchip-host-try-again-if-training-fail.patch" 1
 apply_patch_crlf_safe "${REPO_ROOT}/patches/linux/0009-rockchip-rk3528-nanopi-r28s.patch" 1
+apply_patch_crlf_safe "${COS_DIR}/config/kernel/patches/0010-r28s-usb-host-mode.patch" 1
 
 # Generate lean R28S config from arm64 defconfig + fragment
 FRAG="${COS_DIR}/config/kernel/r28s-router.fragment"
@@ -61,6 +62,11 @@ assert_sym 'CONFIG_WIREGUARD=y'
 assert_sym 'CONFIG_SQUASHFS=y'
 assert_sym 'CONFIG_OVERLAY_FS=y'
 assert_sym 'CONFIG_PSI=y'
+assert_sym 'CONFIG_USB_DWC3_HOST=y'
+assert_sym 'CONFIG_USB_ANNOUNCE_NEW_DEVICES=y'
+assert_sym 'CONFIG_USB_DEFAULT_PERSIST=y'
+assert_sym 'CONFIG_USB_HID=y'
+assert_off 'CONFIG_USB_OTG_DISABLE_EXTERNAL_HUB'
 assert_off 'CONFIG_DRM'
 assert_off 'CONFIG_SOUND'
 assert_off 'CONFIG_MEDIA_SUPPORT'

@@ -96,6 +96,75 @@ function ifaceByName(name) {
   return lastSys.interfaces.find((i) => i.name === name) || null;
 }
 
+function usbCatLabel(cat) {
+  const m = {
+    hub: "Хаб",
+    wifi: "Wi-Fi",
+    ethernet: "Ethernet",
+    storage: "Накопитель",
+    modem: "Модем / Serial",
+    bluetooth: "Bluetooth",
+    hid: "HID",
+    printer: "Принтер",
+    other: "USB",
+  };
+  return m[cat] || "USB";
+}
+
+function usbCatClass(cat) {
+  if (cat === "hub") return "cat-hub";
+  if (cat === "wifi" || cat === "ethernet") return "cat-net";
+  if (cat === "storage") return "cat-storage";
+  if (cat === "modem") return "cat-modem";
+  return "cat-other";
+}
+
+function usbSpeedFmt(sp) {
+  const n = Number(sp);
+  if (!sp || !isFinite(n) || n <= 0) return "—";
+  if (n >= 1000) return (n / 1000).toFixed(n % 1000 === 0 ? 0 : 1) + " Гбит/с";
+  return n + " Мбит/с";
+}
+
+function usbDeviceResourceSummary(u) {
+  const parts = [];
+  if (Array.isArray(u.net_ifaces) && u.net_ifaces.length) {
+    u.net_ifaces.forEach((n) => {
+      const ni = ifaceByName(n);
+      parts.push(ni && ni.ip ? `${n} (${ni.ip.split("/")[0]})` : n);
+    });
+  }
+  if (Array.isArray(u.block_devs) && u.block_devs.length) {
+    u.block_devs.forEach((b) => {
+      parts.push(`${b.dev}${b.size ? " " + b.size : ""}${b.mounts ? " [" + b.mounts + "]" : ""}`);
+    });
+  }
+  if (Array.isArray(u.tty_devs) && u.tty_devs.length) {
+    u.tty_devs.forEach((t) => parts.push("/dev/" + t));
+  }
+  return parts.join(", ");
+}
+
+function usbShortChipLabel(u) {
+  if (u.is_hub || u.category === "hub") {
+    return `Хаб ${u.hub_ports || 0}п (${u.port || u.id})`;
+  }
+  if (u.category === "ethernet" && Array.isArray(u.net_ifaces) && u.net_ifaces.length) {
+    return `USB Ethernet: ${u.net_ifaces[0]}`;
+  }
+  if (u.category === "wifi" && Array.isArray(u.net_ifaces) && u.net_ifaces.length) {
+    return `USB Wi-Fi: ${u.net_ifaces[0]}`;
+  }
+  if (u.category === "storage" && Array.isArray(u.block_devs) && u.block_devs.length) {
+    const b = u.block_devs[0];
+    return `Накопитель: ${b.dev}${b.size ? " " + b.size : ""}`;
+  }
+  if (u.category === "modem" && Array.isArray(u.tty_devs) && u.tty_devs.length) {
+    return `Модем: ${u.tty_devs[0]}`;
+  }
+  return `${usbCatLabel(u.category)}: ${u.product || u.id}`;
+}
+
 function renderBoardVisual() {
   if (!lastSys) return;
   const wanName = (currentCfg && currentCfg.wan_if) || "eth0";
@@ -107,6 +176,10 @@ function renderBoardVisual() {
   const brIf = ifaceByName("br-lan");
   const wifiIf = ifaceByName(wifiName);
   const usbDevs = Array.isArray(lastSys.usb_devices) ? lastSys.usb_devices : [];
+  const usbHostReady = !!lastSys.usb_host_ready || (Array.isArray(lastSys.usb_root_hubs) && lastSys.usb_root_hubs.length > 0);
+  const usbHubs = usbDevs.filter((u) => u.is_hub || u.category === "hub");
+  const usbPeriphs = usbDevs.filter((u) => !(u.is_hub || u.category === "hub"));
+  const totalHubPorts = usbHubs.reduce((acc, h) => acc + (Number(h.hub_ports) || 0), 0);
 
   const wanUp = wanIf && (wanIf.carrier === 1 || wanIf.state === "up");
   const lanUp = lanIf && (lanIf.carrier === 1 || lanIf.state === "up");
@@ -120,14 +193,23 @@ function renderBoardVisual() {
   setLed("svg-led-lan", lanUp, "#2ec27e");
   setLed("svg-led-wifi", wifiUp, "#4f8cff");
   setLed("svg-led-sd", lastSys.sd_present || lastSys.emmc_present, "#2ec27e");
-  setLed("svg-led-usb", true, usbDevs.length ? "#4f8cff" : "#2ec27e");
+  setLed("svg-led-usb", usbHostReady || usbDevs.length > 0, usbDevs.length ? "#4f8cff" : "#2ec27e");
 
   $("svg-wan-stat").textContent = wanUp ? `${wanIf.speed > 0 ? wanIf.speed + "M" : "UP"} • ${(wanIf.ip || "—").split("/")[0]}` : "offline";
   $("svg-wan-stat").setAttribute("fill", wanUp ? "#7ae5b1" : "#8f98ad");
   $("svg-lan-stat").textContent = lanUp ? `${lanIf.speed > 0 ? lanIf.speed + "M" : "UP"} • ${((brIf && brIf.ip) || "192.168.10.1").split("/")[0]}` : "offline";
   $("svg-lan-stat").setAttribute("fill", lanUp ? "#7ae5b1" : "#8f98ad");
   $("svg-wifi-stat").textContent = wifiIf ? (wifiUp ? "wlan0 • AP ON" : "wlan0 • ready") : "no driver";
-  $("svg-usb-stat").textContent = `${usbDevs.length} устр.`;
+  if (usbHubs.length > 0) {
+    $("svg-usb-stat").textContent = `Хаб (${totalHubPorts}п) • ${usbPeriphs.length} устр.`;
+    $("svg-usb-stat").setAttribute("fill", "#9bc0ff");
+  } else if (usbDevs.length > 0) {
+    $("svg-usb-stat").textContent = `${usbDevs.length} устр.`;
+    $("svg-usb-stat").setAttribute("fill", "#9bc0ff");
+  } else {
+    $("svg-usb-stat").textContent = usbHostReady ? "Host OK • 0 устр." : "Host выкл.";
+    $("svg-usb-stat").setAttribute("fill", usbHostReady ? "#7ae5b1" : "#8f98ad");
+  }
   $("svg-sd-stat").textContent = `${lastSys.sd_present ? "SD OK" : "no SD"} / ${lastSys.emmc_present ? "eMMC" : "no eMMC"}`;
   $("svg-soc-temp").textContent = lastSys.temp_c ? `${lastSys.temp_c.toFixed(1)} °C` : "— °C";
 
@@ -136,7 +218,10 @@ function renderBoardVisual() {
   chips.push(`<span class="chip click ${wanUp ? "ok" : ""}" data-bport="wan">WAN (${esc(wanName)}): ${wanUp ? esc((wanIf.speed > 0 ? wanIf.speed + " Мбит" : "link")) : "нет кабеля"}</span>`);
   chips.push(`<span class="chip click ${lanUp ? "ok" : ""}" data-bport="lan">LAN (${esc(lanName)}): ${lanUp ? esc((lanIf.speed > 0 ? lanIf.speed + " Мбит" : "link")) : "нет кабеля"}</span>`);
   chips.push(`<span class="chip click ${wifiUp ? "ok" : ""}" data-bport="wifi">Wi-Fi: ${wifiUp ? "активен" : "выкл"}</span>`);
-  chips.push(`<span class="chip click ${usbDevs.length ? "ok" : ""}" data-bport="usb">USB-C: ${usbDevs.length} устр.</span>`);
+  chips.push(`<span class="chip click ${usbDevs.length || usbHostReady ? "ok" : ""}" data-bport="usb">USB-C: ${usbHubs.length ? `${usbHubs.length} хаб • ` : ""}${usbPeriphs.length} устр.${usbHostReady ? "" : " (нет host)"}</span>`);
+  usbDevs.forEach((u) => {
+    chips.push(`<span class="chip click ok" data-bport="usb">${esc(usbShortChipLabel(u))}</span>`);
+  });
   if (Array.isArray(lastSys.leases) && lastSys.leases.length) {
     chips.push(`<span class="chip click ok" data-bport="lan">DHCP клиентов: ${lastSys.leases.length}</span>`);
   }
@@ -189,11 +274,107 @@ function renderBoardInspector() {
   } else if (selectedBoardPort === "wifi") {
     $("insp-live").textContent = fmtIf(wifiName);
   } else if (selectedBoardPort === "usb") {
-    const devs = lastSys.usb_devices || [];
-    $("insp-live").textContent = `Подключено USB-устройств: ${devs.length}`;
-    $("insp-usb-list").innerHTML = devs.length
-      ? devs.map((u) => `<div class="tile-item"><span><strong>${esc(u.product)}</strong> ${esc(u.manufacturer || "")}</span><span class="badge">${esc(u.id)}</span></div>`).join("")
-      : `<div class="muted small">В USB-C порт не подключено дополнительных устройств (только питание 5V).</div>`;
+    const devs = Array.isArray(lastSys.usb_devices) ? lastSys.usb_devices : [];
+    const rootHubs = Array.isArray(lastSys.usb_root_hubs) ? lastSys.usb_root_hubs : [];
+    const hostReady = !!lastSys.usb_host_ready || rootHubs.length > 0;
+    const hubs = devs.filter((u) => u.is_hub || u.category === "hub");
+    const periphs = devs.filter((u) => !(u.is_hub || u.category === "hub"));
+
+    const hs = $("insp-usb-host-status");
+    if (hs) {
+      hs.textContent = hostReady ? `USB Host готов (${rootHubs.length} root hub)` : "USB Host не активен";
+      hs.className = "badge " + (hostReady ? "ok" : "err");
+    }
+    $("insp-live").textContent = `Root-хабов: ${rootHubs.length} | Внешних хабов: ${hubs.length} | Устройств: ${periphs.length}`;
+
+    if (!devs.length) {
+      $("insp-usb-list").innerHTML = `<div class="muted small">${hostReady
+        ? "USB-контроллер активен, но внешние хабы и устройства не обнаружены. Подключите USB-C хаб с внешним питанием."
+        : "USB Host контроллер не инициализирован (проверьте питание / хаб с внешним питанием и лог dmesg)."}</div>`;
+    } else {
+      const byPort = new Map();
+      const childrenMap = new Map();
+      devs.forEach((u) => {
+        const p = u.port || u.id;
+        byPort.set(p, u);
+        const par = u.parent || "";
+        if (!childrenMap.has(par)) childrenMap.set(par, []);
+        childrenMap.get(par).push(u);
+      });
+      const roots = devs.filter((u) => !u.parent || !byPort.has(u.parent));
+      const visited = new Set();
+
+      const renderNode = (u) => {
+        const p = u.port || u.id;
+        if (visited.has(p)) return "";
+        visited.add(p);
+        const isHub = !!(u.is_hub || u.category === "hub");
+        const kids = (childrenMap.get(p) || []).filter((c) => !visited.has(c.port || c.id));
+        const tags = [];
+        tags.push(`<span class="badge ${usbCatClass(u.category)}">${esc(usbCatLabel(u.category))}</span>`);
+        if (u.id) tags.push(`<span class="badge">${esc(u.id)}</span>`);
+        if (u.speed) tags.push(`<span class="badge">${esc(usbSpeedFmt(u.speed))}</span>`);
+        if (u.max_power) tags.push(`<span class="badge">${esc(u.max_power)}</span>`);
+        if (isHub) {
+          const totalP = Number(u.hub_ports) || 0;
+          tags.push(`<span class="badge ok">${kids.length}/${totalP} занято</span>`);
+        }
+
+        const resParts = [];
+        if (Array.isArray(u.net_ifaces)) {
+          u.net_ifaces.forEach((n) => {
+            const ni = ifaceByName(n);
+            const info = ni ? `${ni.state}${ni.ip ? " • " + ni.ip.split("/")[0] : ""}` : "down";
+            const wifiBtn = u.category === "wifi"
+              ? ` <button class="btn sm" data-usb-wifi="${esc(n)}">→ Wi-Fi</button>`
+              : "";
+            resParts.push(`<div class="usb-tags"><span class="badge ok">${esc(n)} (${esc(info)})</span><button class="btn sm" data-usb-wan="${esc(n)}">→ WAN</button>${wifiBtn}</div>`);
+          });
+        }
+        if (Array.isArray(u.block_devs) && u.block_devs.length) {
+          u.block_devs.forEach((b) => {
+            resParts.push(`<div class="usb-meta">Диск: <strong>/dev/${esc(b.dev)}</strong>${b.size ? " • " + esc(b.size) : ""}${b.mounts ? " • " + esc(b.mounts) : ""}</div>`);
+          });
+        }
+        if (Array.isArray(u.tty_devs) && u.tty_devs.length) {
+          resParts.push(`<div class="usb-meta">Порты модема/Serial: ${u.tty_devs.map((t) => `<strong>/dev/${esc(t)}</strong>`).join(", ")}</div>`);
+        }
+
+        const meta = [];
+        if (u.port) meta.push(`Порт: ${esc(u.port)}`);
+        if (u.driver) meta.push(`Драйвер: ${esc(u.driver)}`);
+        if (u.manufacturer) meta.push(esc(u.manufacturer));
+        if (isHub && u.hub_ports) meta.push(`${esc(u.hub_ports)} порт.`);
+
+        return `<div class="usb-node ${isHub ? "is-hub" : ""}">
+          <div class="usb-node-head">
+            <strong>${isHub ? "⊞ " : ""}${esc(u.product || "USB Device")}</strong>
+            <span class="muted small">${esc(u.port || "")}</span>
+          </div>
+          <div class="usb-tags">${tags.join("")}</div>
+          <div class="usb-meta">${meta.join(" • ") || "—"}</div>
+          ${resParts.join("")}
+          ${kids.length ? `<div class="usb-children">${kids.map(renderNode).join("")}</div>` : ""}
+        </div>`;
+      };
+
+      $("insp-usb-list").innerHTML = roots.map(renderNode).join("");
+      document.querySelectorAll("[data-usb-wan]").forEach((btn) => {
+        btn.onclick = () => {
+          $("cfg-wan-if").value = btn.dataset.usbWan;
+          selectBoardPort("wan");
+          toast(`WAN интерфейс: ${btn.dataset.usbWan} — нажмите «Сохранить и применить»`);
+        };
+      });
+      document.querySelectorAll("[data-usb-wifi]").forEach((btn) => {
+        btn.onclick = () => {
+          if (!currentCfg) currentCfg = {};
+          currentCfg.wifi_if = btn.dataset.usbWifi;
+          selectBoardPort("wifi");
+          toast(`Wi-Fi интерфейс: ${btn.dataset.usbWifi} — нажмите «Сохранить и применить»`);
+        };
+      });
+    }
   } else if (selectedBoardPort === "storage") {
     const pct = lastSys.disk_total_mb ? Math.round((lastSys.disk_used_mb / lastSys.disk_total_mb) * 100) : 0;
     $("insp-live").textContent = `SoC: ${lastSys.temp_c ? lastSys.temp_c.toFixed(1) + " °C" : "—"} | Load: ${lastSys.load_avg}`;
@@ -230,6 +411,33 @@ async function loadDash() {
     $("st-services").innerHTML = Object.entries(d.services || {}).map(([k, v]) =>
       `<span class="chip ${v === "running" ? "ok" : ""}">${esc(k)}: ${esc(v)}</span>`
     ).join("");
+
+    const usbDevs = Array.isArray(d.usb_devices) ? d.usb_devices : [];
+    const usbHostReady = !!d.usb_host_ready || (Array.isArray(d.usb_root_hubs) && d.usb_root_hubs.length > 0);
+    const usbHubs = usbDevs.filter((u) => u.is_hub || u.category === "hub").length;
+    const usbBadge = $("dash-usb-badge");
+    if (usbBadge) {
+      usbBadge.textContent = usbHostReady
+        ? (usbDevs.length ? `Host OK • ${usbHubs} хаб / ${usbDevs.length - usbHubs} устр.` : "Host OK • 0 устр.")
+        : "Host выкл.";
+      usbBadge.className = "badge " + (usbHostReady ? "ok" : "");
+    }
+    const usbTbl = $("tbl-usb");
+    if (usbTbl) {
+      usbTbl.innerHTML = usbDevs.length
+        ? usbDevs.map((u) => {
+          const depth = Math.max(0, Number(u.depth) || 0);
+          const prefix = depth > 0 ? "↳ ".repeat(Math.min(depth, 4)) : "";
+          const res = usbDeviceResourceSummary(u);
+          const drv = [u.driver || "", res].filter(Boolean).join(" • ") || "—";
+          const sp = [usbSpeedFmt(u.speed), u.max_power || ""].filter((x) => x && x !== "—").join(" / ") || "—";
+          return `<tr class="usb-row-click" data-open-usb="1"><td><code>${esc(prefix + (u.port || "—"))}</code></td><td><strong>${esc(u.product || "USB Device")}</strong> <span class="muted small">${esc(u.id || "")}</span></td><td><span class="badge ${usbCatClass(u.category)}">${esc(usbCatLabel(u.category))}</span></td><td>${esc(sp)}</td><td>${esc(drv)}</td></tr>`;
+        }).join("")
+        : `<tr><td colspan="5" class="muted">${usbHostReady ? "USB Host активен, внешние хабы и устройства не подключены" : "USB Host не активен"}</td></tr>`;
+      usbTbl.querySelectorAll("[data-open-usb]").forEach((tr) => {
+        tr.onclick = () => { switchTab("net"); selectBoardPort("usb"); };
+      });
+    }
 
     renderBoardVisual();
   } catch (e) {
@@ -1103,6 +1311,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
   $("btn-log-load").onclick = loadLogs;
   $("btn-ct-load").onclick = loadConntrack;
+  const btnLsusb = $("btn-usb-lsusb");
+  if (btnLsusb) {
+    btnLsusb.onclick = () => {
+      switchTab("diag");
+      $("diag-tool").value = "lsusb";
+      $("diag-target").value = "";
+      $("btn-diag-run").click();
+    };
+  }
 
   $("btn-lang-save").onclick = async () => {
     const code = $("sys-lang-select").value;

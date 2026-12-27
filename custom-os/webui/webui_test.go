@@ -191,4 +191,24 @@ func TestAuthAndStaticUI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 removing profile, got %d", rec.Code)
 	}
+
+	// Diagnostics USB tools (lsusb, lsblk) and invalid tool rejection
+	for _, tool := range []string{"lsusb", "lsblk"} {
+		diagBody, _ := json.Marshal(map[string]string{"tool": tool})
+		req = httptest.NewRequest("POST", "/api/diag", bytes.NewReader(diagBody))
+		req.AddCookie(cookies[0])
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"output"`)) {
+			t.Fatalf("expected 200 with output for diag tool %s, got %d %s", tool, rec.Code, rec.Body.String())
+		}
+	}
+	badDiag, _ := json.Marshal(map[string]string{"tool": "bogus"})
+	req = httptest.NewRequest("POST", "/api/diag", bytes.NewReader(badDiag))
+	req.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bogus diag tool, got %d", rec.Code)
+	}
 }

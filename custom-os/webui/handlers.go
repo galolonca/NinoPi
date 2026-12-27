@@ -701,6 +701,10 @@ func (s *Server) handleDiag(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out, err = runCmd(5*time.Second, "busybox", "ether-wake", "-i", "br-lan", req.Target)
+	case "lsusb":
+		out, err = runCmd(10*time.Second, "sh", "-c", "lsusb -t 2>&1; echo '---'; lsusb 2>&1")
+	case "lsblk":
+		out, err = runCmd(10*time.Second, "lsblk", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TRAN")
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown tool"})
 		return

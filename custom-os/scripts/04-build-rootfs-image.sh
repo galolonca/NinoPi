@@ -296,7 +296,7 @@ LABEL r28s-os
     LINUX /Image
     INITRD /initrd.img
     FDT /dtbs/rockchip/rk3528-nanopi-r28s.dtb
-    APPEND console=ttyS0,1500000n8 root=LABEL=R28SROOT rootfstype=ext4 rootwait rw cgroup_enable=memory swapaccount=1 psi=1
+    APPEND console=ttyS0,1500000n8 root=LABEL=R28SROOT rootfstype=ext4 rootwait rw cgroup_enable=memory swapaccount=1 psi=1 usbcore.autosuspend=-1
 EOF
 
 # Core system config files

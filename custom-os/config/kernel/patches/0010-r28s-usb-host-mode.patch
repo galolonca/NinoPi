@@ -1,0 +1,22 @@
+Force NanoPi R28S USB Type-C DWC3 controller and USB2 OTG PHY into
+permanent host mode so externally powered USB hubs and downstream USB
+devices enumerate reliably instead of powering off during charger/OTG
+detection when 5V power arrives on Type-C.
+
+--- a/arch/arm64/boot/dts/rockchip/rk3528-nanopi-r28s.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3528-nanopi-r28s.dts
+@@ -142,11 +142,11 @@
+ &usb_host0_xhci {
+ 	/*
+-	 * The Type-C port is also the 5V power input, so it comes up as a
+-	 * device, but host mode works with an externally powered hub.
++	 * The Type-C port shares 5V power input, so force permanent host mode
++	 * to prevent USB2 PHY charger/OTG detection from powering off hubs.
+ 	 */
+-	extcon = <&usb2phy>;
++	dr_mode = "host";
+ 	maximum-speed = "high-speed";
+ 	phys = <&usb2phy_otg>;
+ 	phy-names = "usb2-phy";
+ 	status = "okay";
+ };

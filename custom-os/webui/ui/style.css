@@ -260,6 +260,53 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 }
 .tile-item.active { border-color: var(--accent); background: rgba(46, 194, 126, 0.08); }
 
+/* USB Hub Tree & Connected Devices */
+.usb-tree { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.usb-node {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #12151d;
+  padding: 9px 10px;
+  font-size: 12px;
+}
+.usb-node.is-hub {
+  border-color: rgba(79, 140, 255, 0.45);
+  background: rgba(79, 140, 255, 0.06);
+}
+.usb-node-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.usb-meta { color: var(--muted); font-size: 11px; margin-top: 4px; word-break: break-word; }
+.usb-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; }
+.usb-children {
+  margin: 8px 0 2px 10px;
+  padding-left: 10px;
+  border-left: 2px solid rgba(79, 140, 255, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.usb-tip {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px dashed var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.badge.cat-hub { background: rgba(79, 140, 255, 0.22); color: #9bc0ff; }
+.badge.cat-net { background: rgba(46, 194, 126, 0.2); color: #7ae5b1; }
+.badge.cat-storage { background: rgba(245, 166, 35, 0.2); color: #ffd180; }
+.badge.cat-modem { background: rgba(168, 85, 247, 0.22); color: #d8b4fe; }
+.badge.cat-other { background: #252a38; color: var(--muted); }
+.usb-row-click { cursor: pointer; }
+.usb-row-click:hover td { background: rgba(79, 140, 255, 0.08); }
+
 .more-wrap { position: relative; display: inline-block; }
 .more-menu {
   position: absolute;
