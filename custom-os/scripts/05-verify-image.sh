@@ -96,8 +96,14 @@ if [ -s "${K_CFG}" ] \
     && grep -q '^CONFIG_NETFILTER_NETLINK_QUEUE=y$' "${K_CFG}" \
     && grep -q '^CONFIG_NFT_QUEUE=y$' "${K_CFG}" \
     && grep -q '^CONFIG_NETFILTER_XT_MATCH_IPVS=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_FW_LOADER_COMPRESS=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_FW_LOADER_COMPRESS_ZSTD=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_NETFILTER_XT_MATCH_PHYSDEV=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_NETFILTER_XT_TARGET_REDIRECT=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_NETFILTER_XT_TARGET_TCPMSS=y$' "${K_CFG}" \
+    && grep -q '^CONFIG_NF_TABLES_BRIDGE=y$' "${K_CFG}" \
     && ! grep -qE '^CONFIG_(DRM|SOUND|MEDIA_SUPPORT)=[ym]$' "${K_CFG}"; then
-    ok "6/12 Kernel config verified (initrd/reset-gpio/binderfs/zram/nftables/nfqueue/ipvs ON; DRM/SOUND/MEDIA OFF)"
+    ok "6/12 Kernel config verified (initrd/fw-zstd/binderfs/zram/nftables/nfqueue/ipvs/physdev ON; DRM/SOUND/MEDIA OFF)"
 else
     bad "6/12 Kernel config check failed"
 fi
@@ -111,7 +117,7 @@ fi
 
 # 8. Key Alpine router/container binaries present
 MISSING_BINS=""
-for b in nft dnsmasq docker dockerd containerd runc nfqws adb sing-box wg jq hostapd iw lsusb; do
+for b in nft dnsmasq docker dockerd containerd runc nfqws awg awg-quick adb sing-box wg jq hostapd iw lsusb; do
     found=0
     for d in bin sbin usr/bin usr/sbin usr/local/bin usr/local/sbin; do
         if [ -x "${MNT}/${d}/${b}" ] || [ -L "${MNT}/${d}/${b}" ]; then
@@ -123,15 +129,29 @@ for b in nft dnsmasq docker dockerd containerd runc nfqws adb sing-box wg jq hos
 done
 [ -z "${MISSING_BINS}" ] && ok "8/12 Key router/VPN/Android binaries present" || bad "8/12 Missing binaries:${MISSING_BINS}"
 
-# 9. OpenRC runlevel links, /etc/network/interfaces, autologin & libbrotlienc
+# 9. OpenRC runlevel links (resolved inside ${MNT}, never against host!), /etc/network/interfaces, autologin & libbrotlienc
+mnt_exists() {
+    local rel="$1" p="${MNT}/${rel}"
+    if [ -L "${p}" ]; then
+        local tgt
+        tgt="$(readlink "${p}")"
+        if [[ "${tgt}" = /* ]]; then
+            [ -e "${MNT}${tgt}" ]
+        else
+            [ -e "$(dirname "${p}")/${tgt}" ]
+        fi
+    else
+        [ -e "${p}" ]
+    fi
+}
 MISSING_RC=""
-for l in etc/network/interfaces etc/docker/daemon.json etc/conf.d/docker usr/local/sbin/r28s-autologin usr/local/sbin/r28s-dockerctl usr/local/sbin/r28s-zapretctl usr/lib/libbrotlienc.so.1 etc/runlevels/sysinit/sysfs etc/runlevels/sysinit/cgroups etc/runlevels/boot/localmount etc/runlevels/boot/networking etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/containerd etc/runlevels/default/docker etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-vpn etc/runlevels/default/r28s-zapret etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd; do
-    [ -e "${MNT}/${l}" ] || MISSING_RC="${MISSING_RC} ${l}"
+for l in etc/network/interfaces etc/docker/daemon.json etc/conf.d/docker etc/amnezia/amneziawg usr/local/sbin/r28s-autologin usr/local/sbin/r28s-dockerctl usr/local/sbin/r28s-zapretctl usr/local/sbin/r28s-ifmap usr/local/sbin/r28s-udhcpc-script usr/lib/libbrotlienc.so.1 etc/runlevels/sysinit/sysfs etc/runlevels/sysinit/cgroups etc/runlevels/boot/localmount etc/runlevels/boot/networking etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/containerd etc/runlevels/default/docker etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-vpn etc/runlevels/default/r28s-zapret etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd; do
+    mnt_exists "${l}" || MISSING_RC="${MISSING_RC} ${l}"
 done
 [ -x "${MNT}/usr/local/sbin/r28s-autologin" ] || MISSING_RC="${MISSING_RC} r28s-autologin-not-exec"
 [ -z "${MISSING_RC}" ] && ok "9/12 OpenRC runlevels, autologin, and libbrotlienc OK" || bad "9/12 Missing runlevel links/files:${MISSING_RC}"
 
-# 10. Overlay scripts are pure LF and executable
+# 10. Overlay scripts are pure LF, executable, and free of known regressions
 BAD_SCRIPTS=""
 for f in "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*; do
     [ -x "${f}" ] || BAD_SCRIPTS="${BAD_SCRIPTS} not-exec:$(basename "${f}")"
@@ -141,7 +161,13 @@ for f in "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*; do
         BAD_SCRIPTS="${BAD_SCRIPTS} crlf:$(basename "${f}")"
     fi
 done
-[ -z "${BAD_SCRIPTS}" ] && ok "10/12 Overlay scripts LF-only and executable" || bad "10/12 Script issues:${BAD_SCRIPTS}"
+if grep -q 'wps_state=' "${MNT}/usr/local/sbin/r28s-netapply" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} wps_state-in-netapply"
+fi
+if grep -q -- '---pretend-input-tty' "${MNT}/etc/init.d/r28s-firstboot" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} pretend-input-tty-in-firstboot"
+fi
+[ -z "${BAD_SCRIPTS}" ] && ok "10/12 Overlay scripts LF-only, executable, and regression-free" || bad "10/12 Script issues:${BAD_SCRIPTS}"
 
 # 11. AIC8800D80 SDIO Wi-Fi 6 modules, modules.dep, firmware & /etc/modules autoload
 if grep -q '^aic8800-sdio: SKIPPED' "${MNT}/etc/r28s/oot-modules.txt" 2>/dev/null; then
@@ -157,14 +183,16 @@ else
     [ -z "${AIC_ERR}" ] && ok "11/12 AIC8800D80 SDIO modules, modules.dep, firmware, and /etc/modules OK" || bad "11/12 AIC8800 SDIO issues:${AIC_ERR}"
 fi
 
-# 12. Zapret nfqws binary (ARM64 ELF) & fake payloads present
-if [ -x "${MNT}/usr/local/bin/nfqws" ] \
-    && file "${MNT}/usr/local/bin/nfqws" | grep -q 'ARM aarch64' \
-    && [ -s "${MNT}/usr/local/share/zapret/fake/tls_clienthello_www_google_com.bin" ]; then
-    ok "12/12 Zapret nfqws ARM64 binary and fake payloads present"
+# 12. Zapret nfqws & native musl awg (ARM64 ELF) + fake payloads present
+NATIVE_ERR=""
+[ -x "${MNT}/usr/local/bin/nfqws" ] && file "${MNT}/usr/local/bin/nfqws" | grep -q 'ARM aarch64' || NATIVE_ERR="${NATIVE_ERR} bad-nfqws"
+[ -s "${MNT}/usr/local/share/zapret/fake/tls_clienthello_www_google_com.bin" ] || NATIVE_ERR="${NATIVE_ERR} missing-fake-tls"
+if [ -x "${MNT}/usr/bin/awg" ] && file "${MNT}/usr/bin/awg" | grep -q 'ARM aarch64'; then
+    file "${MNT}/usr/bin/awg" | grep -qi 'ld-linux' && NATIVE_ERR="${NATIVE_ERR} awg-is-glibc"
 else
-    bad "12/12 Zapret nfqws or fake payloads missing/wrong arch"
+    NATIVE_ERR="${NATIVE_ERR} bad-awg"
 fi
+[ -z "${NATIVE_ERR}" ] && ok "12/12 Zapret nfqws + fake payloads & native musl awg verified" || bad "12/12 Native binary issues:${NATIVE_ERR}"
 
 echo "=== Summary: ${PASS} PASS, ${FAIL} FAIL ==="
 [ "${FAIL}" -eq 0 ]

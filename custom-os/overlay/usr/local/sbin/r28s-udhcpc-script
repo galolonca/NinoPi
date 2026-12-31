@@ -1,0 +1,36 @@
+#!/bin/sh
+# Minimal BusyBox udhcpc script for R28S-OS WAN:
+# Configures IP, netmask, broadcast, MTU, and default route WITHOUT overwriting /etc/resolv.conf
+# (dnsmasq manages LAN/local DNS using no-resolv + wan_dns from config.json).
+set -eu
+
+[ -n "${1:-}" ] || exit 1
+IFACE="${interface:-eth0}"
+
+case "$1" in
+    deconfig)
+        ip addr flush dev "${IFACE}" 2>/dev/null || true
+        ip link set "${IFACE}" up 2>/dev/null || true
+        ;;
+    bound|renew)
+        if [ -n "${mtu:-}" ]; then
+            ip link set "${IFACE}" mtu "${mtu}" 2>/dev/null || true
+        fi
+        if [ -n "${ip:-}" ]; then
+            MASK="${mask:-24}"
+            BCAST="${broadcast:+broadcast ${broadcast}}"
+            ip addr flush dev "${IFACE}" 2>/dev/null || true
+            # shellcheck disable=SC2086
+            ip addr add "${ip}/${MASK}" ${BCAST:-} dev "${IFACE}"
+        fi
+        if [ -n "${router:-}" ]; then
+            for r in ${router}; do
+                ip route replace default via "${r}" dev "${IFACE}" metric 100 2>/dev/null || true
+                break
+            done
+        fi
+        ;;
+    leasefail|nak)
+        ;;
+esac
+exit 0

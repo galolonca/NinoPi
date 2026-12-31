@@ -213,18 +213,22 @@ if [ -s "${W_ART}/amneziawg-go" ]; then
     chmod 0755 "${MNT}/usr/local/bin/amneziawg-go"
 fi
 
-# Compile & install real Zapret nfqws (v72.13) natively inside Alpine chroot
+# Compile & install real Zapret nfqws (v72.13) AND native musl amneziawg-tools (awg + awg-quick) inside Alpine chroot
 ZAPRET_TAG="v72.13"
 ZAPRET_SRC="${COS_SRC_DIR}/zapret"
-log "Building Zapret nfqws (${ZAPRET_TAG}) inside Alpine chroot ..."
-rm -rf "${ZAPRET_SRC}" "${MNT}/tmp/zapret-build"
+AWG_TOOLS_SRC="${COS_SRC_DIR}/amneziawg-tools"
+log "Building Zapret nfqws (${ZAPRET_TAG}) & musl amneziawg-tools inside Alpine chroot ..."
+rm -rf "${ZAPRET_SRC}" "${AWG_TOOLS_SRC}" "${MNT}/tmp/zapret-build" "${MNT}/tmp/awg-tools-build"
 git clone --depth 1 --branch "${ZAPRET_TAG}" https://github.com/bol-van/zapret.git "${ZAPRET_SRC}" 2>&1 \
     || die "Failed to clone bol-van/zapret (${ZAPRET_TAG})"
-mkdir -p "${MNT}/tmp/zapret-build"
+git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-tools.git "${AWG_TOOLS_SRC}" 2>&1 \
+    || die "Failed to clone amnezia-vpn/amneziawg-tools"
+mkdir -p "${MNT}/tmp/zapret-build" "${MNT}/tmp/awg-tools-build"
 cp -a "${ZAPRET_SRC}/nfq" "${MNT}/tmp/zapret-build/"
 cp -a "${ZAPRET_SRC}/files/fake" "${MNT}/tmp/zapret-build/"
+cp -a "${AWG_TOOLS_SRC}/src/." "${MNT}/tmp/awg-tools-build/"
 chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
-    apk add --no-cache --virtual .zapret-build build-base libnetfilter_queue-dev libnfnetlink-dev libmnl-dev zlib-dev
+    apk add --no-cache --virtual .native-build build-base linux-headers libnetfilter_queue-dev libnfnetlink-dev libmnl-dev zlib-dev
     make -C /tmp/zapret-build/nfq OPTIMIZE=-O2
     install -D -m 0755 /tmp/zapret-build/nfq/nfqws /usr/local/bin/nfqws
     mkdir -p /usr/local/share/zapret/fake
@@ -234,11 +238,22 @@ chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
         ldd /usr/local/bin/nfqws
         exit 1
     fi
-    apk del .zapret-build
-    rm -rf /tmp/zapret-build
+    make -C /tmp/awg-tools-build wg
+    install -D -m 0755 /tmp/awg-tools-build/wg /usr/bin/awg
+    install -D -m 0755 /tmp/awg-tools-build/wg-quick/linux.bash /usr/bin/awg-quick
+    install -d -m 0700 /etc/amnezia/amneziawg
+    ln -sf /usr/bin/awg /usr/local/bin/awg
+    ln -sf /usr/bin/awg-quick /usr/local/bin/awg-quick
+    /usr/bin/awg --version
+    if ldd /usr/bin/awg 2>&1 | grep -qE "not found|ld-linux"; then
+        ldd /usr/bin/awg
+        exit 1
+    fi
+    apk del .native-build
+    rm -rf /tmp/zapret-build /tmp/awg-tools-build
 '
 if [ "${CLEAN_SRC}" -eq 1 ]; then
-    rm -rf "${ZAPRET_SRC}"
+    rm -rf "${ZAPRET_SRC}" "${AWG_TOOLS_SRC}"
 fi
 
 # Copy system overlay (pure LF, executable bits enforced)
@@ -329,7 +344,7 @@ LABEL r28s-os
     LINUX /Image
     INITRD /initrd.img
     FDT /dtbs/rockchip/rk3528-nanopi-r28s.dtb
-    APPEND console=ttyS0,1500000n8 root=LABEL=R28SROOT rootfstype=ext4 rootwait rw cgroup_enable=memory swapaccount=1 psi=1 usbcore.autosuspend=-1
+    APPEND console=ttyS0,1500000n8 root=LABEL=R28SROOT rootfstype=ext4 rootwait rw cgroup_no_v1=all cgroup_enable=memory swapaccount=1 psi=1 usbcore.autosuspend=-1
 EOF
 
 # Core system config files
@@ -378,15 +393,15 @@ if [ -f "${MNT}/etc/rc.conf" ]; then
     fi
 fi
 
-# Configure OpenRC runlevels (sysfs/procfs/cgroups/localmount/containerd/docker for Android APK VPN)
+# Configure OpenRC runlevels (fail loudly if any required service is missing)
 for svc in sysfs procfs devfs dmesg cgroups udev udev-trigger udev-settle; do
-    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" sysinit >/dev/null 2>&1 || true
+    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" sysinit
 done
 for svc in localmount hwclock modules sysctl hostname bootmisc networking r28s-zram r28s-firstboot r28s-network r28s-firewall; do
-    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot >/dev/null 2>&1 || true
+    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot
 done
 for svc in sshd chronyd dnsmasq containerd docker r28s-webui r28s-vpn r28s-zapret r28s-vpn-watch; do
-    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" default >/dev/null 2>&1 || true
+    chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" default
 done
 
 # Replace temporary build DNS with clean local resolver symlink/file

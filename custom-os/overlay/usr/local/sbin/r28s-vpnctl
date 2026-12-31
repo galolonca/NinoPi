@@ -403,13 +403,13 @@ case "${cmd}" in
     wg-up)
         [ -s /etc/wireguard/wg0.conf ] || { echo "Missing /etc/wireguard/wg0.conf" >&2; exit 1; }
         ensure_vpn_sysctl
-        wg-quick down wg0 >/dev/null 2>&1 || true
-        wg-quick up wg0
+        wg-quick down /etc/wireguard/wg0.conf >/dev/null 2>&1 || true
+        wg-quick up /etc/wireguard/wg0.conf
         ensure_vpn_sysctl
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     wg-down)
-        wg-quick down wg0 >/dev/null 2>&1 || true
+        wg-quick down /etc/wireguard/wg0.conf >/dev/null 2>&1 || true
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     awg-save)
@@ -419,27 +419,33 @@ case "${cmd}" in
         check_awg_jmin_jmax "${tmp}"
         mv -f "${tmp}" /etc/wireguard/awg0.conf
         chmod 0600 /etc/wireguard/awg0.conf
+        mkdir -p /etc/amnezia/amneziawg
+        chmod 0700 /etc/amnezia/amneziawg
+        ln -sf /etc/wireguard/awg0.conf /etc/amnezia/amneziawg/awg0.conf
         ;;
     awg-up)
         command -v awg-quick >/dev/null 2>&1 || { echo "AmneziaWG tools not installed in this image" >&2; exit 1; }
         [ -s /etc/wireguard/awg0.conf ] || { echo "Missing /etc/wireguard/awg0.conf" >&2; exit 1; }
         check_awg_jmin_jmax /etc/wireguard/awg0.conf
+        mkdir -p /etc/amnezia/amneziawg
+        ln -sf /etc/wireguard/awg0.conf /etc/amnezia/amneziawg/awg0.conf
         ensure_vpn_sysctl
         awg_engine="userspace"
         if [ -f "${STORE}" ]; then
             awg_engine="$(jq -r '.settings.awg_engine // "userspace"' "${STORE}" 2>/dev/null || echo "userspace")"
         fi
-        awg-quick down awg0 >/dev/null 2>&1 || true
+        awg-quick down /etc/wireguard/awg0.conf >/dev/null 2>&1 || true
         if [ "${awg_engine}" != "kernel" ] && [ -x /usr/local/bin/amneziawg-go ]; then
-            WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick up awg0
+            WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick up /etc/wireguard/awg0.conf
         else
-            awg-quick up awg0
+            modprobe amneziawg 2>/dev/null || true
+            awg-quick up /etc/wireguard/awg0.conf
         fi
         ensure_vpn_sysctl
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     awg-down)
-        command -v awg-quick >/dev/null 2>&1 && awg-quick down awg0 >/dev/null 2>&1 || true
+        command -v awg-quick >/dev/null 2>&1 && awg-quick down /etc/wireguard/awg0.conf >/dev/null 2>&1 || true
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     singbox-save)

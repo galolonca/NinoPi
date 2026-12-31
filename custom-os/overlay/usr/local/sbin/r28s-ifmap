@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Deterministic NanoPi R28S Ethernet port mapper by kernel driver:
+#   WAN = r8169 (PCIe RTL8111H)
+#   LAN = rk_gmac-dwmac (SoC GMAC RTL8211F)
+# Matches physical enclosure labels and WebUI SVG diagram regardless of probe order.
+set -euo pipefail
+
+CFG="/etc/r28s/config.json"
+[ -f "${CFG}" ] || CFG="/etc/r28s/config.default.json"
+
+cfg_wan="$(jq -r '.wan_if // "eth0"' "${CFG}" 2>/dev/null || echo "eth0")"
+cfg_lan="$(jq -r '.lan_if // "eth1"' "${CFG}" 2>/dev/null || echo "eth1")"
+
+find_by_driver() {
+    local want="$1" net drv
+    for net in /sys/class/net/*; do
+        [ -e "${net}/device/driver" ] || continue
+        drv="$(basename "$(readlink -f "${net}/device/driver" 2>/dev/null || true)")"
+        if [ "${drv}" = "${want}" ]; then
+            basename "${net}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+wan_if="${cfg_wan}"
+lan_if="${cfg_lan}"
+
+need_wan=0
+need_lan=0
+case "${cfg_wan}" in eth0|eth1|auto|"") need_wan=1 ;; esac
+case "${cfg_lan}" in eth0|eth1|auto|"") need_lan=1 ;; esac
+
+if [ "${need_wan}" -eq 1 ] || [ "${need_lan}" -eq 1 ]; then
+    found_wan=""
+    found_lan=""
+    for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+        [ "${need_wan}" -eq 1 ] && [ -z "${found_wan}" ] && found_wan="$(find_by_driver "r8169" || true)"
+        [ "${need_lan}" -eq 1 ] && [ -z "${found_lan}" ] && found_lan="$(find_by_driver "rk_gmac-dwmac" || true)"
+        if { [ "${need_wan}" -eq 0 ] || [ -n "${found_wan}" ]; } && { [ "${need_lan}" -eq 0 ] || [ -n "${found_lan}" ]; }; then
+            break
+        fi
+        sleep 0.5
+    done
+    [ "${need_wan}" -eq 1 ] && [ -n "${found_wan}" ] && wan_if="${found_wan}"
+    [ "${need_lan}" -eq 1 ] && [ -n "${found_lan}" ] && lan_if="${found_lan}"
+    if [ "${wan_if}" = "${lan_if}" ]; then
+        wan_if="eth0"
+        lan_if="eth1"
+    fi
+fi
+
+case "${1:-}" in
+    --wan) printf '%s\n' "${wan_if}" ;;
+    --lan) printf '%s\n' "${lan_if}" ;;
+    *)     printf 'WAN_IF=%s\nLAN_IF=%s\n' "${wan_if}" "${lan_if}" ;;
+esac

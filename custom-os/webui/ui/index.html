@@ -1221,6 +1221,13 @@
               <option value="wol">Wake-on-LAN (MAC)</option>
               <option value="lsusb" data-i18n="diag_lsusb">USB-дерево (lsusb)</option>
               <option value="lsblk" data-i18n="diag_lsblk">Диски и USB-накопители (lsblk)</option>
+              <option value="hw">Оборудование / ядро (dmesg)</option>
+              <option value="services">Сервисы OpenRC (rc-status -a)</option>
+              <option value="netinfo">Интерфейсы и маршруты (ip)</option>
+              <option value="nft">Правила firewall (nftables)</option>
+              <option value="sbcheck">Проверка конфига sing-box</option>
+              <option value="modules">Статус модулей Wi-Fi / WG / AWG</option>
+              <option value="mem">Память, swap и процессы</option>
             </select>
             <input id="diag-target" class="grow" placeholder="1.1.1.1 или AA:BB:CC:DD:EE:FF" />
             <button class="btn primary" id="btn-diag-run" data-i18n="diag_run">Выполнить</button>

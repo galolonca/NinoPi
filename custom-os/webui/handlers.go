@@ -239,7 +239,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleConntrack(w http.ResponseWriter, r *http.Request) {
-	out, err := runCmdStdout(5*time.Second, "conntrack", "-L", "-o", "extended")
+	out, err := runCmdStdout(5*time.Second, "conntrack", "-L")
 	if err != nil {
 		// Fallback to /proc/net/nf_conntrack
 		if b, e2 := os.ReadFile("/proc/net/nf_conntrack"); e2 == nil {
@@ -858,6 +858,20 @@ func (s *Server) handleDiag(w http.ResponseWriter, r *http.Request) {
 		out, err = runCmd(10*time.Second, "sh", "-c", "lsusb -t 2>&1; echo '---'; lsusb 2>&1")
 	case "lsblk":
 		out, err = runCmd(10*time.Second, "lsblk", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TRAN")
+	case "hw":
+		out, err = runCmd(10*time.Second, "sh", "-c", "dmesg | grep -iE 'gmac|stmmac|mdio|phy|aic8800|sdio|usb|r8169|oom|cgroup' | tail -n 80")
+	case "services":
+		out, err = runCmd(10*time.Second, "rc-status", "-a")
+	case "netinfo":
+		out, err = runCmd(10*time.Second, "sh", "-c", "ip -br addr; echo '--- ROUTES ---'; ip route show; echo '--- RULES ---'; ip rule show")
+	case "nft":
+		out, err = runCmd(10*time.Second, "sh", "-c", "nft list table inet r28s 2>&1 | head -n 80")
+	case "sbcheck":
+		out, err = runCmd(10*time.Second, "sing-box", "check", "-c", "/etc/sing-box/config.json")
+	case "modules":
+		out, err = runCmd(10*time.Second, "sh", "-c", "lsmod 2>&1; echo '--- WI-FI ---'; iw dev 2>&1; echo '--- WG/AWG ---'; wg show 2>&1; awg show 2>&1")
+	case "mem":
+		out, err = runCmd(10*time.Second, "sh", "-c", "free -m; echo '--- SWAP ---'; swapon --show 2>&1; echo '--- TOP RSS ---'; ps -o pid,rss,comm | sort -k2 -rn | head -n 20")
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown tool"})
 		return

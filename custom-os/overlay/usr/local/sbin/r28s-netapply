@@ -7,13 +7,19 @@ CFG="/etc/r28s/config.json"
 
 HOSTNAME_VAL="$(jq -r '.hostname // "r28s-router"' "${CFG}")"
 WAN_IF="$(jq -r '.wan_if // "eth0"' "${CFG}")"
+LAN_IF="$(jq -r '.lan_if // "eth1"' "${CFG}")"
+if [ -x /usr/local/sbin/r28s-ifmap ]; then
+    WAN_MAPPED="$(/usr/local/sbin/r28s-ifmap --wan 2>/dev/null || true)"
+    LAN_MAPPED="$(/usr/local/sbin/r28s-ifmap --lan 2>/dev/null || true)"
+    [ -n "${WAN_MAPPED}" ] && WAN_IF="${WAN_MAPPED}"
+    [ -n "${LAN_MAPPED}" ] && LAN_IF="${LAN_MAPPED}"
+fi
 WAN_MODE="$(jq -r '.wan_mode // "dhcp"' "${CFG}")"
 WAN_IP="$(jq -r '.wan_ip // ""' "${CFG}")"
 WAN_GW="$(jq -r '.wan_gw // ""' "${CFG}")"
 WAN_DNS="$(jq -r '.wan_dns // "1.1.1.1,8.8.8.8"' "${CFG}")"
 PPPOE_USER="$(jq -r '.pppoe_user // ""' "${CFG}")"
 PPPOE_PASS="$(jq -r '.pppoe_pass // ""' "${CFG}")"
-LAN_IF="$(jq -r '.lan_if // "eth1"' "${CFG}")"
 LAN_IP="$(jq -r '.lan_ip // "192.168.10.1"' "${CFG}")"
 LAN_CIDR="$(jq -r '.lan_cidr // 24' "${CFG}")"
 DHCP_START="$(jq -r '.dhcp_start // "192.168.10.100"' "${CFG}")"
@@ -81,8 +87,15 @@ pkill -f "hostapd.*r28s.conf" 2>/dev/null || true
 if [ "${WIFI_EN}" = "true" ] && ! ip link show "${WIFI_IF}" >/dev/null 2>&1; then
     modprobe aic8800_bsp 2>/dev/null || true
     modprobe aic8800_fdrv 2>/dev/null || true
-    for _w in 1 2 3 4 5 6 7 8 9 10; do
-        ip link show "${WIFI_IF}" >/dev/null 2>&1 && break
+    for _w in $(seq 1 20); do
+        if ip link show "${WIFI_IF}" >/dev/null 2>&1; then
+            break
+        fi
+        for _cand in /sys/class/net/wlan*; do
+            [ -e "${_cand}" ] || continue
+            WIFI_IF="$(basename "${_cand}")"
+            break 2
+        done
         sleep 0.5
     done
 fi
@@ -196,7 +209,6 @@ deny_mac_file=/etc/hostapd/r28s.deny"
         echo "beacon_int=${WIFI_BEACON}"
         echo "dtim_period=${WIFI_DTIM}"
         echo "max_num_sta=${WIFI_MAX_STA}"
-        echo "wps_state=0"
         echo "auth_algs=1"
         [ "${WIFI_WMM}" = "true" ] && echo "wmm_enabled=1" || echo "wmm_enabled=0"
         [ "${WIFI_HIDDEN}" = "true" ] && echo "ignore_broadcast_ssid=1" || echo "ignore_broadcast_ssid=0"
@@ -275,7 +287,9 @@ wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
 EOF
         chmod 0600 /etc/hostapd/r28s.conf
-        hostapd -B -P /run/hostapd-r28s.pid -f /var/log/r28s/hostapd.log /etc/hostapd/r28s.conf 2>>/var/log/r28s/hostapd.log || true
+        if ! hostapd -B -P /run/hostapd-r28s.pid -f /var/log/r28s/hostapd.log /etc/hostapd/r28s.conf 2>>/var/log/r28s/hostapd.log; then
+            echo "[$(date -u +%FT%TZ)] ERROR: hostapd fallback also failed on ${WIFI_IF}" >> /var/log/r28s/hostapd.log
+        fi
     fi
 
     if command -v iw >/dev/null 2>&1; then
@@ -299,7 +313,7 @@ if ip link show "${WAN_IF}" >/dev/null 2>&1; then
     ip link set "${WAN_IF}" up
     case "${WAN_MODE}" in
         dhcp)
-            udhcpc -b -i "${WAN_IF}" -p /run/udhcpc-wan.pid -x hostname:"${HOSTNAME_VAL}" >/var/log/r28s/wan-dhcp.log 2>&1 || true
+            udhcpc -b -i "${WAN_IF}" -s /usr/local/sbin/r28s-udhcpc-script -p /run/udhcpc-wan.pid -x hostname:"${HOSTNAME_VAL}" >/var/log/r28s/wan-dhcp.log 2>&1 || true
             ;;
         static)
             ip addr flush dev "${WAN_IF}" 2>/dev/null || true
@@ -367,7 +381,9 @@ if id dnsmasq >/dev/null 2>&1; then
     chown dnsmasq:dnsmasq /var/lib/misc /var/lib/misc/dnsmasq.leases /var/log/r28s/dnsmasq.log 2>/dev/null || true
 fi
 
-if rc-service dnsmasq status >/dev/null 2>&1; then
+if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/var/log/r28s/dnsmasq-test.log 2>&1; then
+    echo "[$(date -u +%FT%TZ)] ERROR: dnsmasq --test failed (see /var/log/r28s/dnsmasq-test.log)" >&2
+elif rc-service dnsmasq status >/dev/null 2>&1 || pgrep -f '/usr/sbin/dnsmasq' >/dev/null 2>&1; then
     rc-service dnsmasq restart >/dev/null 2>&1 || true
 else
     rc-service dnsmasq start >/dev/null 2>&1 || true

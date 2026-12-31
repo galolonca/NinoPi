@@ -5,7 +5,7 @@ set -euo pipefail
 BLOCK_URL="https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
 BLOCK_FILE="/etc/dnsmasq.d/99-adblock.conf"
 BLOCK_BAK="/var/lib/r28s/adblock.domains"
-MAX_DOMAINS=40000
+MAX_DOMAINS=25000
 
 cmd="${1:-status}"
 case "${cmd}" in
@@ -26,11 +26,34 @@ case "${cmd}" in
     update)
         mkdir -p /var/lib/r28s /etc/dnsmasq.d
         tmp="$(mktemp /tmp/r28s-adblock.XXXXXX)"
-        trap 'rm -f "${tmp}"' EXIT
-        curl -fSL --retry 3 --connect-timeout 20 -o "${tmp}" "${BLOCK_URL}"
+        tmp_new="$(mktemp /tmp/r28s-adblock-new.XXXXXX)"
+        trap 'rm -f "${tmp}" "${tmp_new}"' EXIT
+        if ! curl -fSL --retry 3 --connect-timeout 20 --max-time 60 -o "${tmp}" "${BLOCK_URL}"; then
+            echo "WARN: AdBlock download failed; preserving previous list" >&2
+            "${0}" status
+            exit 0
+        fi
         awk '/^0\.0\.0\.0[ \t]+/ { d=$2; if (d != "0.0.0.0" && d != "localhost" && d ~ /^[A-Za-z0-9.-]+$/) print "address=/" d "/" }' "${tmp}" \
-            | sort -u | head -n "${MAX_DOMAINS}" > "${BLOCK_BAK}"
-        cp -f "${BLOCK_BAK}" "${BLOCK_FILE}"
+            | sort -u | head -n "${MAX_DOMAINS}" > "${tmp_new}"
+        if [ ! -s "${tmp_new}" ]; then
+            echo "WARN: AdBlock parsed 0 domains; preserving previous list" >&2
+            "${0}" status
+            exit 0
+        fi
+        prev_bak=""
+        if [ -f "${BLOCK_FILE}" ]; then
+            prev_bak="$(mktemp /tmp/r28s-adblock-prev.XXXXXX)"
+            cp -f "${BLOCK_FILE}" "${prev_bak}"
+        fi
+        cp -f "${tmp_new}" "${BLOCK_FILE}"
+        if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/dev/null 2>&1; then
+            echo "ERROR: dnsmasq --test failed for new adblock list; rolling back" >&2
+            if [ -n "${prev_bak}" ]; then mv -f "${prev_bak}" "${BLOCK_FILE}"; else rm -f "${BLOCK_FILE}"; fi
+            "${0}" status
+            exit 1
+        fi
+        [ -n "${prev_bak}" ] && rm -f "${prev_bak}"
+        mv -f "${tmp_new}" "${BLOCK_BAK}"
         rc-service dnsmasq restart >/dev/null 2>&1 || true
         "${0}" status
         ;;

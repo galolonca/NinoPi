@@ -9,7 +9,9 @@ case "${cmd}" in
     export)
         [ -n "${target}" ] || target="-"
         items=()
-        for p in etc/r28s etc/wireguard etc/sing-box etc/openvpn etc/dnsmasq.d etc/hostapd var/lib/r28s/adblock.domains; do
+        for p in etc/r28s etc/wireguard etc/amnezia etc/sing-box etc/openvpn etc/dnsmasq.d etc/hostapd \
+            var/lib/r28s/adblock.domains var/lib/r28s/ipblocklist var/lib/r28s/geoblock \
+            var/lib/r28s/dnsbl var/lib/r28s/providers var/lib/r28s/vpn-rules var/lib/r28s/zapret; do
             [ -e "/${p}" ] && items+=("${p}")
         done
         if [ "${target}" = "-" ]; then
@@ -23,6 +25,8 @@ case "${cmd}" in
         tar -C / -xzf "${target}"
         /usr/local/sbin/r28s-netapply || true
         /usr/local/sbin/r28s-fwapply || true
+        [ -x /usr/local/sbin/r28s-zapretctl ] && /usr/local/sbin/r28s-zapretctl apply >/dev/null 2>&1 || true
+        command -v rc-service >/dev/null 2>&1 && rc-service r28s-vpn-watch restart >/dev/null 2>&1 || true
         ;;
     *)
         echo "Usage: $0 {export [file|-]|restore <file>}" >&2

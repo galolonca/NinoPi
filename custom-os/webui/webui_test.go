@@ -293,8 +293,8 @@ func TestAuthAndStaticUI(t *testing.T) {
 		t.Fatalf("expected 400 for invalid client route ip, got %d", rec.Code)
 	}
 
-	// Diagnostics USB tools (lsusb, lsblk) and invalid tool rejection
-	for _, tool := range []string{"lsusb", "lsblk"} {
+	// Diagnostics tools (USB + hardware read-only buttons) and invalid tool rejection
+	for _, tool := range []string{"lsusb", "lsblk", "hw", "services", "netinfo", "nft", "sbcheck", "modules", "mem"} {
 		diagBody, _ := json.Marshal(map[string]string{"tool": tool})
 		req = httptest.NewRequest("POST", "/api/diag", bytes.NewReader(diagBody))
 		req.AddCookie(cookies[0])

@@ -25,6 +25,7 @@ apply_patch_crlf_safe "${REPO_ROOT}/ipfire-assets/src/patches/linux/aarch64/0001
 apply_patch_crlf_safe "${REPO_ROOT}/ipfire-assets/src/patches/linux/aarch64/0002-pcie-rockchip-host-try-again-if-training-fail.patch" 1
 apply_patch_crlf_safe "${REPO_ROOT}/patches/linux/0009-rockchip-rk3528-nanopi-r28s.patch" 1
 apply_patch_crlf_safe "${COS_DIR}/config/kernel/patches/0010-r28s-usb-host-mode.patch" 1
+apply_patch_crlf_safe "${COS_DIR}/config/kernel/patches/0011-r28s-gmac1-phy-reset.patch" 1
 
 # Generate lean R28S config from arm64 defconfig + fragment
 FRAG="${COS_DIR}/config/kernel/r28s-router.fragment"
@@ -90,6 +91,14 @@ assert_sym 'CONFIG_NETFILTER_XT_MATCH_CONNBYTES=y'
 assert_sym 'CONFIG_IP_VS=y'
 assert_sym 'CONFIG_NETFILTER_XT_MATCH_IPVS=y'
 assert_sym 'CONFIG_BRIDGE_VLAN_FILTERING=y'
+assert_sym 'CONFIG_FW_LOADER_COMPRESS=y'
+assert_sym 'CONFIG_FW_LOADER_COMPRESS_ZSTD=y'
+assert_sym 'CONFIG_NF_CONNTRACK_MARK=y'
+assert_sym 'CONFIG_NETFILTER_XT_MATCH_PHYSDEV=y'
+assert_sym 'CONFIG_NETFILTER_XT_TARGET_REDIRECT=y'
+assert_sym 'CONFIG_NETFILTER_XT_TARGET_TCPMSS=y'
+assert_sym 'CONFIG_NETFILTER_XT_MATCH_LIMIT=y'
+assert_sym 'CONFIG_NF_TABLES_BRIDGE=y'
 assert_off 'CONFIG_USB_OTG_DISABLE_EXTERNAL_HUB'
 assert_off 'CONFIG_DRM'
 assert_off 'CONFIG_SOUND'
@@ -141,17 +150,8 @@ if [ "${BUILD_AMNEZIAWG}" = "1" ]; then
         mkdir -p "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra"
         find "${AWG_DIR}/src" -name 'amneziawg.ko' -exec cp -f {} "${K_ART}/modules/lib/modules/${ACTUAL_KREL}/extra/" \;
         echo "amneziawg.ko: BUILT" >> "${OOT_LOG}"
-        if git clone --depth 1 https://github.com/amnezia-vpn/amneziawg-tools.git "${AWG_TOOLS_DIR}" 2>&1 \
-            && make -C "${AWG_TOOLS_DIR}/src" CC="${OS_CROSS_COMPILE}gcc" -j"${JOBS}" 2>&1; then
-            cp -f "${AWG_TOOLS_DIR}/src/wg" "${K_ART}/oot-bin/awg"
-            cp -f "${AWG_TOOLS_DIR}/src/wg-quick/linux.bash" "${K_ART}/oot-bin/awg-quick"
-            sed -i 's/\bwg\b/awg/g' "${K_ART}/oot-bin/awg-quick" || true
-            chmod 0755 "${K_ART}/oot-bin/awg" "${K_ART}/oot-bin/awg-quick"
-            echo "amneziawg-tools: BUILT" >> "${OOT_LOG}"
-        else
-            warn "amneziawg-tools build failed (non-fatal)"
-            echo "amneziawg-tools: FAILED" >> "${OOT_LOG}"
-        fi
+        # amneziawg-tools (awg + awg-quick) is built natively against Alpine musl in 04-build-rootfs-image.sh
+        echo "amneziawg-tools: BUILT-IN-CHROOT" >> "${OOT_LOG}"
     else
         warn "amneziawg.ko build failed against ${ACTUAL_KREL} (non-fatal; WireGuard + sing-box remain available)"
         echo "amneziawg.ko: FAILED" >> "${OOT_LOG}"
