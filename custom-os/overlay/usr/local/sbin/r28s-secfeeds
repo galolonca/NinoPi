@@ -116,7 +116,7 @@ cmd_update_ipbl() {
         url="$(ipbl_url "${key}")"
         [ -n "${url}" ] || continue
         : > "${tmp_one}"
-        if curl -fsSL --max-time 25 -A "R28S-OS/1.0" "${url}" 2>/dev/null | parse_ip_stream "${key}" > "${tmp_one}"; then
+        if curl -fsSL --max-time 25 -A "R28S-OS/1.6" "${url}" 2>/dev/null | parse_ip_stream "${key}" > "${tmp_one}"; then
             cnt="$(wc -l < "${tmp_one}" | tr -d ' ')"
             cat "${tmp_one}" >> "${tmp_all}"
         else
@@ -174,7 +174,7 @@ cmd_update_geo() {
         ccl="$(printf '%s' "${cc}" | tr '[:upper:]' '[:lower:]')"
         url="https://www.ipdeny.com/ipblocks/data/aggregated/${ccl}-aggregated.zone"
         : > "${tmp_one}"
-        if curl -fsSL --max-time 25 -A "R28S-OS/1.0" "${url}" 2>/dev/null | parse_ip_stream "GEO" > "${tmp_one}"; then
+        if curl -fsSL --max-time 25 -A "R28S-OS/1.6" "${url}" 2>/dev/null | parse_ip_stream "GEO" > "${tmp_one}"; then
             cnt="$(wc -l < "${tmp_one}" | tr -d ' ')"
             cat "${tmp_one}" >> "${tmp_all}"
         else
@@ -246,7 +246,7 @@ cmd_update_dnsbl() {
         url="$(dnsbl_url "${cat}")"
         [ -n "${url}" ] || continue
         : > "${tmp_one}"
-        if curl -fsSL --max-time 25 -A "R28S-OS/1.0" "${url}" 2>/dev/null | awk '
+        if curl -fsSL --max-time 25 -A "R28S-OS/1.6" "${url}" 2>/dev/null | awk '
             {
                 sub(/[#;].*$/, "")
                 gsub(/\r/, "")
@@ -434,7 +434,7 @@ cmd_update_providers() {
         dl_file="${work_dir}/${pid}.dl"
         mkdir -p "${pdir}"
 
-        if curl -fsSL --max-time 60 -A "R28S-OS/1.0" "${url}" -o "${dl_file}" 2>/dev/null; then
+        if curl -fsSL --max-time 60 -A "R28S-OS/1.6" "${url}" -o "${dl_file}" 2>/dev/null; then
             local p_ips="${pdir}/ips.txt" p_doms="${pdir}/doms.txt"
             : > "${p_ips}"
             : > "${p_doms}"

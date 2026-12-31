@@ -1,4 +1,4 @@
-# R28S-OS v1.0.0 — кастомная роутерная ОС для NanoPi R28S
+# R28S-OS v1.6.0 — кастомная роутерная ОС для NanoPi R28S
 
 Облегчённая автономная роутерная операционная система для **FriendlyElec NanoPi R28S (Rockchip RK3528A, 1 ГБ ОЗУ)** на базе **Alpine Linux v3.23 (`aarch64`)**, оптимизированного ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`** и единой веб-панели на **Go 1.25** (`r28s-webui`).
 
@@ -62,7 +62,7 @@
 
 ## Прошивка и первый вход
 
-1. Скачайте **`r28s-os-1.0.0-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
+1. Скачайте **`r28s-os-1.6.0-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
 2. Запишите образ на microSD (Raspberry Pi Imager, balenaEtcher, Rufus в режиме DD или `dd if=... of=/dev/sdX bs=4M status=progress conv=fsync`).
 3. Подключите кабели:
    - **LAN (`eth1`):** `192.168.10.1/24` (DHCP-сервер раздаёт `192.168.10.100–240`);

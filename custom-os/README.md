@@ -1,4 +1,4 @@
-# R28S-OS — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
+# R28S-OS v1.6.0 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
 
 Лёгкая собственная Linux-система на базе **Alpine Linux v3.23 (`aarch64`)**, облегчённого ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`**, единой веб-панели на **Go 1.25 (`r28s-webui`)**, нативного **Zapret (`nfqws v72.13`)** и песочницы **Android APK (`Redroid` + `microG`)**.
 
@@ -37,7 +37,7 @@
 5. `05-verify-image.sh` — 12 автоматических read-only проверок готового образа.
 
 ## Первый вход после прошивки
-1. Запишите `r28s-os-1.0.0-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
+1. Запишите `r28s-os-1.6.0-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
 2. Вставьте карту в NanoPi R28S (LAN-порт — `eth1`, WAN-порт — `eth0`). При первом запуске `r28s-firstboot` автоматически расширит раздел rootfs на всю карту.
 3. Откройте в браузере: `http://192.168.10.1`
    - Логин: `admin`
