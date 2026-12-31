@@ -1,30 +1,51 @@
 # R28S-OS — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
 
-Лёгкая собственная Linux-система на базе **Alpine Linux v3.23 (aarch64)** + **облегчённое ядро Linux 6.18.67** (только драйверы RK3528A/NanoPi R28S + `binderfs` + `zram` + `nftables` + `WireGuard` + опционально `amneziawg.ko` и `aic8800` Wi-Fi 6) + **единая веб-панель на Go (~10–15 МБ ОЗУ)** + **песочница Android APK (`Redroid`) с установкой заглушки `microG` в 1 клик**.
+Лёгкая собственная Linux-система на базе **Alpine Linux v3.23 (`aarch64`)**, облегчённого ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`**, единой веб-панели на **Go 1.25 (`r28s-webui`)**, нативного **Zapret (`nfqws v72.13`)** и песочницы **Android APK (`Redroid` + `microG`)**.
 
 ## Основные возможности
-- **Минимальное потребление ОЗУ:** база системы + веб-панель занимает ~40–60 МБ ОЗУ, настроен сжатый своп `zram0` (640 МБ, `zstd`), веб-панель защищена от OOM (`oom_score_adj=-900`).
-- **Обрезанное ядро Linux 6.18.67-r28s:** вырезаны лишние ARM-платформы, GPU/DRM, звук, ТВ-тюнеры, RAID/SCSI/SATA и серверные сетевые карты.
-- **APK / Android VPN Sandbox (вкладка в веб-панели):**
+- **Минимальное потребление ОЗУ:** база системы + веб-панель занимает ~40–60 МБ ОЗУ, настроен сжатый своп `zram0` (640 МБ, `zstd`), `r28s-webui` защищён от OOM (`oom_score_adj=-900`).
+- **Облегчённое ядро Linux `6.18.67-r28s`:** вырезаны лишние ARM-платформы, GPU/DRM, звук, ТВ-тюнеры и серверные сетевые карты; включены `binderfs`, `zram`, `nftables`, `NFQUEUE`, `IPVS`, `PHYSDEV`, `REDIRECT`, `TCPMSS`, `NF_TABLES_BRIDGE`, `NFT_FIB_IPV6`, `BRIDGE_VLAN_FILTERING`, `FW_LOADER_COMPRESS_ZSTD` (прошивка RTL8168H), патч `0011-r28s-gmac1-phy-reset.patch` (`&gmac1` / RTL8211F), `amneziawg.ko` и драйвер Wi-Fi 6 **`aic8800` (SDIO)**.
+- **VPN Клиент и антизависание:**
+  - `sing-box 1.12` (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `TUIC`, `WireGuard`, `SOCKS5`, `HTTP`, пакетный импорт ссылок и подписок);
+  - **WireGuard**, **AmneziaWG** (`amneziawg.ko` + нативные musl `awg`/`awg-quick` + userspace fallback `amneziawg-go`), **OpenVPN**;
+  - `rp_filter=2`, `src_valid_mark=1`, современный формат конфига `sing-box 1.12`, предпроверка `sing-box check`, изолированный запуск через `start-stop-daemon` и автооткат при сбое;
+  - автовыбор `urltest`, параллельный `ping-all`, **Kill Switch**, выборочный роутинг по устройствам LAN (*Per-Device Split Tunneling*), GeoSite/GeoIP пресеты, живой мониторинг RX/TX, проверка внешнего IP и автозапуск (`r28s-vpn`).
+- **Фильтры рекламы для VPN:** вкладка с `.srs`-наборами (`Ads`, `AdGuard`, `Telemetry`, `Windows Spy`, `Porn`, `Social`), резервными правилами и интеграцией с `dnsmasq` для WireGuard / AmneziaWG / OpenVPN.
+- **Нативный Zapret (`nfqws v72.13`):** собирается под musl с fake-пакетами (`/usr/local/share/zapret/fake`), управляется из WebUI (запуск/остановка/перезапуск/логи), автозапуск `r28s-zapret` и таблица `nftables` (`queue num 200 bypass`).
+- **APK / Android VPN Sandbox (`Redroid` + `microG` + Docker):**
+  - Docker на чистом **`cgroups v2`** (`cgroup_no_v1=all`, единый `containerd`, `firewall-backend: iptables`, `ip6tables: false`);
   - запуск контейнера `redroid/redroid:11.0.0-latest` по требованию (в выключенном состоянии ест 0 МБ ОЗУ);
-  - установка **`microG` (GmsCore + FakeStore Companion)** в 1 клик (~30–50 МБ вместо 300–400 МБ настоящих Google-сервисов);
+  - установка **`microG` (GmsCore + FakeStore Companion)** в 1 клик;
   - загрузка `.apk` перетаскиванием в браузер, список установленных приложений (Открыть / Удалить);
   - лёгкий встроенный экран Android в браузере (клики, свайпы, ввод текста, кнопки Назад/Домой/Окна);
-  - авто-перехват `tun0` и переключатель **«Пускать трафик домашней сети через Android VPN»** (вся сеть или выбранные IP).
-- **Нативные VPN (максимальная скорость):** WireGuard, AmneziaWG (если модуль собрался на ядре 6.18), `sing-box` (VLESS / Reality / Outline / Hysteria2), OpenVPN.
-- **Сеть, безопасность и утилиты (в духе IPFire):** `nftables`, NAT, проброс портов, `dnsmasq` (DHCP + DNS + AdBlock), Wi-Fi AP (`hostapd`), PPPoE, QoS (`tc`/`CAKE`), бэкап/восстановление, диагностика (`ping`, `mtr`, `dig`, Wake-on-LAN), логи, `conntrack`, `htop`, `iftop`, `iptraf-ng`, `tcpdump`, `iperf3`, `nmap`, `tmux`, `mc`, `usb_modeswitch`.
+  - автоперехват `tun0` и переключатель **«Пускать трафик домашней сети через Android VPN»** (вся сеть или выбранные IP).
+- **Wi-Fi 6 из коробки, интерактивная схема и USB-хабы:**
+  - точка доступа **`R28S-Router`** / **`r28s123456`** (2.4 GHz, 802.11n, 20 MHz, канал 6, WPA2-PSK, `hostapd 2.11`);
+  - интерактивная SVG-схема NanoPi R28S, автоопределение портов по драйверу (`r28s-ifmap`), тонкие настройки радио и сканер эфира, поддержка USB-хабов (`lsusb`, `usb-modeswitch`).
+- **Безопасность, диагностика и 10 языков:**
+  - `nftables`, NAT, проброс портов, `dnsmasq` (DHCP + DNS + AdBlock + `dnsmasq --test` с откатом), кастомный `r28s-udhcpc-script`, PPPoE, QoS (`tc`/`CAKE`), выбор провайдеров IDS/IPS в стиле IPFire;
+  - 10 языков интерфейса (`RU`, `EN`, `ZH`, `ES`, `DE`, `FR`, `PT`, `IT`, `TR`, `JA`);
+  - бэкап/восстановление (`r28s-backup`, включая `/etc/amnezia` и перезапуск сервисов), диагностика в WebUI (`ping`, `mtr`, `dig`, Wake-on-LAN, `conntrack`, `hw`, `services`, `netinfo`, `nft`, `sbcheck`, `modules`, `mem`) и консольные утилиты (`htop`, `iftop`, `iptraf-ng`, `tcpdump`, `iperf3`, `nmap`, `tmux`, `mc`).
 
 > **Важно про `microG` и `signature spoofing`:** стоковый образ `redroid/redroid:11.0.0-latest` не всегда содержит патч `FAKE_PACKAGE_SIGNATURE`. Вкладка **APK / Android VPN** честно показывает статус `signature_spoofing` (`granted` / `supported_not_granted` / `missing_rom_patch`). Если какому-то APK нужен именно `signature spoofing`, в поле образа можно указать совместимый пользовательский образ Redroid с поддержкой Magisk/FakeGApps.
 
+## Скрипты сборки (`custom-os/scripts/`)
+1. `01-build-uboot.sh` — сборка U-Boot `2026.10` с патчами RK3528/R28S.
+2. `02-build-kernel.sh` — сборка облегчённого Linux `6.18.67-r28s` + `amneziawg.ko` + `aic8800` (SDIO).
+3. `03-build-webui.sh` — тесты (`go vet` + `go test`) и статическая сборка ARM64 `r28s-webui` и `amneziawg-go`.
+4. `04-build-rootfs-image.sh` — сборка Alpine `v3.23` rootfs, компиляция `nfqws v72.13` и musl `awg`/`awg-quick` в chroot, сборка BusyBox `initrd.img`/`uInit`, запись U-Boot @32 KiB и сжатие `.img.xz`.
+5. `05-verify-image.sh` — 12 автоматических read-only проверок готового образа.
+
 ## Первый вход после прошивки
-1. Запиши `r28s-os-1.0.0-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **BalenaEtcher** / **Raspberry Pi Imager**.
-2. Вставь карту в NanoPi R28S (LAN-порт — `eth1`, WAN-порт — `eth0`).
-3. Открой в браузере: `http://192.168.10.1`
+1. Запишите `r28s-os-1.0.0-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
+2. Вставьте карту в NanoPi R28S (LAN-порт — `eth1`, WAN-порт — `eth0`). При первом запуске `r28s-firstboot` автоматически расширит раздел rootfs на всю карту.
+3. Откройте в браузере: `http://192.168.10.1`
    - Логин: `admin`
    - Пароль по умолчанию: `r28s-admin` *(сразу смени во вкладке «Система»!)*
-4. SSH: `ssh root@192.168.10.1` (без пароля; можно задать командой `passwd`), UART0: `1500000 8N1` (авто-вход `root` без пароля).
+4. Wi-Fi из коробки: SSID **`R28S-Router`**, пароль **`r28s123456`**.
+5. SSH: `ssh root@192.168.10.1` (без пароля; можно задать командой `passwd`), UART0: `1500000 8N1` (авто-вход `root` без пароля).
 
 ## Сборка в GitHub Actions
 В репозитории настроен workflow **Build R28S-OS Custom Router (Alpine + WebUI + APK Sandbox)** (`.github/workflows/build-r28s-custom-os.yml`) на нативных ARM64-раннерах `ubuntu-24.04-arm`:
-- первая сборка с нуля: **~15–25 мин**;
-- повторные сборки (с кэшем U-Boot и ядра): **~4–7 мин**.
+- первая сборка с нуля: **~15–20 мин**;
+- повторные сборки (с кэшем U-Boot и ядра): **~2–4 мин**.
