@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>R28S-OS v2.0.0 — NanoPi R28S Router</title>
+  <title>R28S-OS v2.0.1 — NanoPi R28S Router</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="desktop.css" />
 </head>
 <body>
   <div id="login-view" class="login-wrap hidden">
     <form id="login-form" class="card login-card">
-      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v2.0.0</small></h1>
+      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v2.0.1</small></h1>
       <p class="muted" data-i18n="login_sub">Панель управления NanoPi R28S (RK3528A)</p>
       <label><span data-i18n="login_user">Логин</span> <input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
       <label><span data-i18n="login_pass">Пароль</span> <input type="password" id="login-pass" placeholder="r28s-admin" autocomplete="current-password" required /></label>
@@ -22,7 +22,7 @@
   <div id="app-view" class="app hidden">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v2.0.0</span></div>
+        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v2.0.1</span></div>
         <div class="brand-sub" id="sb-host">NanoPi R28S</div>
       </div>
       <nav class="nav">
@@ -39,8 +39,6 @@
     </aside>
 
     <main class="content">
-      <div id="toast" class="toast hidden"></div>
-
       <!-- TAB: DASHBOARD -->
       <section id="tab-dash" class="tab active">
         <div class="tab-head">
@@ -1433,8 +1431,13 @@
   <div id="setup-wizard-modal" class="wizard-overlay hidden">
     <div class="wizard-card">
       <div class="wiz-head">
-        <h2>Добро пожаловать в R28S-OS v2.0.0</h2>
-        <div class="muted small">Мастер первоначальной настройки (можно пропустить и открыть позже)</div>
+        <div class="wiz-head-row">
+          <div>
+            <h2>Добро пожаловать в R28S-OS v2.0.1</h2>
+            <div class="muted small">Мастер первоначальной настройки (можно пропустить и открыть позже). Поля со звёздочкой <span class="req-star">*</span> обязательны; остальные можно оставить без изменений.</div>
+          </div>
+          <button type="button" class="win-btn close" id="wiz-close" title="Закрыть и пропустить">×</button>
+        </div>
         <div class="wiz-steps">
           <span class="wiz-step-dot active" data-step="1">1. Язык и оболочка</span>
           <span class="wiz-step-dot" data-step="2">2. Сеть и Wi-Fi</span>
@@ -1444,10 +1447,10 @@
       </div>
       <div class="wiz-body">
         <div class="wiz-pane active" data-step="1">
-          <label>Язык интерфейса / Language
+          <label><span>Язык интерфейса / Language <span class="req-star">*</span></span>
             <select id="wiz-lang"></select>
           </label>
-          <div class="small muted" style="margin:10px 0 4px">Выберите вид оболочки (переключить можно в любой момент):</div>
+          <div class="small muted" style="margin:10px 0 4px">Выберите вид оболочки <span class="req-star">*</span> (переключить можно в любой момент):</div>
           <div class="shell-grid">
             <button type="button" class="shell-choice selected" data-shell="desktop">
               <div class="shell-preview desktop"></div>
@@ -1464,24 +1467,24 @@
 
         <div class="wiz-pane" data-step="2">
           <div class="grid-2" style="gap:10px">
-            <label>Имя хоста <input id="wiz-hostname" value="r28s-router" /></label>
-            <label>Часовой пояс <select id="wiz-tz"></select></label>
+            <label><span>Имя хоста <span class="req-star">*</span></span> <input id="wiz-hostname" value="r28s-router" /></label>
+            <label><span>Часовой пояс <span class="req-star">*</span></span> <select id="wiz-tz"></select></label>
           </div>
           <div class="grid-2" style="gap:10px">
-            <label>Режим WAN
+            <label><span>Режим WAN <span class="req-star">*</span></span>
               <select id="wiz-wan-mode">
                 <option value="dhcp">DHCP (автоматически)</option>
                 <option value="static">Статический IP</option>
                 <option value="pppoe">PPPoE</option>
               </select>
             </label>
-            <label>IP-адрес роутера (LAN) <input id="wiz-lan-ip" value="192.168.10.1" /></label>
+            <label><span>IP-адрес роутера (LAN) <span class="req-star">*</span></span> <input id="wiz-lan-ip" value="192.168.10.1" /></label>
           </div>
           <div style="border-top:1px solid var(--border);margin-top:8px;padding-top:10px">
             <label class="switch"><input type="checkbox" id="wiz-wifi-en" checked /><span>Включить Wi-Fi точку доступа</span></label>
             <div class="grid-3" style="gap:8px;margin-top:6px">
-              <label>SSID <input id="wiz-wifi-ssid" value="R28S-Router" maxlength="32" /></label>
-              <label>Новый пароль (оставьте пустым чтобы не менять) <input type="password" id="wiz-wifi-pass" placeholder="мин. 8 символов" /></label>
+              <label><span>SSID <span class="req-star">*</span></span> <input id="wiz-wifi-ssid" value="R28S-Router" maxlength="32" /></label>
+              <label>Новый пароль Wi-Fi (необязательно — пусто = оставить текущий; при смене 8–63 симв.) <input type="password" id="wiz-wifi-pass" placeholder="мин. 8 символов" /></label>
               <label>Диапазон
                 <select id="wiz-wifi-band">
                   <option value="2.4g">2.4 ГГц</option>
@@ -1493,7 +1496,7 @@
         </div>
 
         <div class="wiz-pane" data-step="3">
-          <label>Новый пароль веб-панели (по умолчанию <code>r28s-admin</code>, оставьте пустым чтобы не менять)
+          <label>Новый пароль веб-панели (необязательно — по умолчанию <code>r28s-admin</code>; пусто = не менять, при смене мин. 6 симв.)
             <input type="password" id="wiz-new-pass" placeholder="минимум 6 символов" />
           </label>
           <label class="switch"><input type="checkbox" id="wiz-ids" checked /><span>Включить защиту от вторжений и DDoS (IPS)</span></label>
@@ -1505,6 +1508,7 @@
           <div id="wiz-summary"></div>
         </div>
       </div>
+      <div id="wiz-error" class="wiz-error hidden"></div>
       <div class="wiz-foot">
         <button type="button" class="btn ghost" id="wiz-skip">Пропустить</button>
         <div class="row gap" style="margin:0">
@@ -1515,6 +1519,8 @@
       </div>
     </div>
   </div>
+
+  <div id="toast" class="toast hidden"></div>
 
   <script src="i18n.js"></script>
   <script src="app.js"></script>

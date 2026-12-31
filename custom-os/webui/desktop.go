@@ -364,7 +364,8 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 
 	needNet := false
 	needFW := false
-	var warnings []string
+	adblockChanged := false
+	adblockAct := ""
 
 	if !req.Skip {
 		if req.Hostname != "" {
@@ -459,12 +460,10 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 			prev, _ := cfg["adblock_enabled"].(bool)
 			if prev != *req.AdblockEnabled {
 				cfg["adblock_enabled"] = *req.AdblockEnabled
-				act := "disable"
+				adblockChanged = true
+				adblockAct = "disable"
 				if *req.AdblockEnabled {
-					act = "enable"
-				}
-				if out, err := runCmd(30*time.Second, "/usr/local/sbin/r28s-adblock", act); err != nil {
-					warnings = append(warnings, strings.TrimSpace(string(out)))
+					adblockAct = "enable"
 				}
 			}
 		}
@@ -511,22 +510,27 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if needNet {
-		if out, err := runCmd(30*time.Second, "/usr/local/sbin/r28s-netapply"); err != nil {
-			warnings = append(warnings, strings.TrimSpace(string(out)))
-		}
-	}
-	if needFW {
-		if out, err := runCmd(20*time.Second, "/usr/local/sbin/r28s-fwapply"); err != nil {
-			warnings = append(warnings, strings.TrimSpace(string(out)))
-		}
+	if needNet || needFW || adblockChanged {
+		doNet, doFW, doAB, abAct := needNet, needFW, adblockChanged, adblockAct
+		go func() {
+			time.Sleep(400 * time.Millisecond)
+			if doNet {
+				_, _ = runCmd(30*time.Second, "/usr/local/sbin/r28s-netapply")
+			}
+			if doFW {
+				_, _ = runCmd(20*time.Second, "/usr/local/sbin/r28s-fwapply")
+			}
+			if doAB {
+				_, _ = runCmd(30*time.Second, "/usr/local/sbin/r28s-adblock", abAct)
+			}
+		}()
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"ui_mode":  uiMode,
-		"language": lang,
-		"warning":  strings.TrimSpace(strings.Join(warnings, "\n")),
+		"ok":           true,
+		"ui_mode":      uiMode,
+		"language":     lang,
+		"applying_net": needNet || needFW || adblockChanged,
 	})
 }
 

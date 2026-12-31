@@ -84,6 +84,14 @@ func TestDesktopFSMkdirWriteReadRenameCopyDeleteAndPrefs(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("setup complete failed: %d %s", w.Code, w.Body.String())
 	}
+	w = callJSON("POST", "/api/setup/complete", map[string]any{"skip": false, "language": "ru", "ui_mode": "desktop", "hostname": "r28s-router", "lan_ip": "192.168.10.1", "wifi_pass": "123"})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for short wifi_pass, got %d %s", w.Code, w.Body.String())
+	}
+	w = callJSON("POST", "/api/setup/complete", map[string]any{"skip": false, "language": "en", "ui_mode": "desktop", "hostname": "r28s-router", "lan_ip": "192.168.10.1", "wifi_enabled": true, "wifi_ssid": "R28S-Router"})
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) {
+		t.Fatalf("setup complete full failed: %d %s", w.Code, w.Body.String())
+	}
 	w = callJSON("GET", "/api/ui/prefs", nil)
 	if !bytes.Contains(w.Body.Bytes(), []byte(`"setup_completed":true`)) || !bytes.Contains(w.Body.Bytes(), []byte(`"language":"en"`)) {
 		t.Fatalf("expected setup_completed=true and en lang: %s", w.Body.String())

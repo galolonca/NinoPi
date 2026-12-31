@@ -110,20 +110,22 @@ function esc(v) {
 
 function toast(msg, isErr = false) {
   const el = $("toast");
+  if (!el) return;
   el.textContent = msg;
   el.classList.toggle("err", isErr);
   el.classList.remove("hidden");
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.add("hidden"), 4000);
+  el._t = setTimeout(() => el.classList.add("hidden"), 4500);
 }
 
 async function api(url, opts = {}) {
-  const headers = opts.headers || {};
-  if (opts.body && !(opts.body instanceof FormData)) {
+  const headers = Object.assign({}, opts.headers || {});
+  const fetchOpts = Object.assign({}, opts, { headers });
+  if (fetchOpts.body && !(fetchOpts.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
-    if (typeof opts.body !== "string") opts.body = JSON.stringify(opts.body);
+    if (typeof fetchOpts.body !== "string") fetchOpts.body = JSON.stringify(fetchOpts.body);
   }
-  const res = await fetch(url, { ...opts, headers });
+  const res = await fetch(url, fetchOpts);
   if (res.status === 401 && url !== "/api/login" && url !== "/api/me" && url !== "/api/language") {
     showLogin();
     throw new Error("Требуется авторизация");

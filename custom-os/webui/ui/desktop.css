@@ -564,6 +564,29 @@ body.desktop-active {
   background: linear-gradient(180deg, #1f2536, #171b26);
 }
 .wiz-head h2 { margin: 0 0 4px; font-size: 20px; }
+.wiz-head-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+.req-star {
+  color: #ff6b81;
+  font-weight: 700;
+}
+.wiz-error {
+  margin: 0 22px 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+  font-size: 12.5px;
+}
+.wiz-invalid {
+  border-color: #ef4444 !important;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25);
+}
 .wiz-steps {
   display: flex;
   gap: 8px;
@@ -577,6 +600,7 @@ body.desktop-active {
   border: 1px solid var(--border);
   color: var(--muted);
   background: #121620;
+  cursor: pointer;
 }
 .wiz-step-dot.active {
   border-color: var(--primary);

@@ -493,7 +493,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
   color: #fff;
   padding: 10px 16px;
   border-radius: 8px;
-  z-index: 999;
+  z-index: 3000;
   font-size: 13px;
 }
 .toast.err { border-color: var(--danger); background: #311d24; }

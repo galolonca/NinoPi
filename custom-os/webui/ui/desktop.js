@@ -59,6 +59,7 @@
   let fmClipboard = null; // { mode: "copy"|"cut", path: string }
   let wizStep = 1;
   let wizShell = "desktop";
+  let wizBusy = false;
 
   function byId(id) { return document.getElementById(id); }
 
@@ -1162,6 +1163,75 @@
   }
 
   /* ==================== FIRST-RUN SETUP WIZARD ==================== */
+  function setWizardError(msg) {
+    const ov = byId("setup-wizard-modal");
+    if (ov) ov.querySelectorAll(".wiz-invalid").forEach((n) => n.classList.remove("wiz-invalid"));
+    const box = byId("wiz-error");
+    if (!box) return;
+    if (msg) {
+      box.textContent = msg;
+      box.classList.remove("hidden");
+    } else {
+      box.textContent = "";
+      box.classList.add("hidden");
+    }
+  }
+
+  function markWizInvalid(id, msg) {
+    setWizardError(msg);
+    const el = byId(id);
+    if (el) {
+      el.classList.add("wiz-invalid");
+      if (typeof el.focus === "function") el.focus();
+    }
+    return false;
+  }
+
+  function validateWizardStep(step) {
+    setWizardError("");
+    if (step === 2) {
+      const hn = (byId("wiz-hostname").value || "").trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(hn)) {
+        return markWizInvalid("wiz-hostname", "Некорректное имя хоста (только латиница, цифры и дефис, 1–63 символа).");
+      }
+      const ip = (byId("wiz-lan-ip").value || "").trim();
+      const ipParts = ip.split(".");
+      const ipOk = ipParts.length === 4 && ipParts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+      if (!ipOk) {
+        return markWizInvalid("wiz-lan-ip", "Некорректный IP-адрес LAN (пример: 192.168.10.1).");
+      }
+      if (byId("wiz-wifi-en").checked) {
+        const ssid = (byId("wiz-wifi-ssid").value || "").trim();
+        if (!ssid || ssid.length > 32) {
+          return markWizInvalid("wiz-wifi-ssid", "Укажите имя сети Wi-Fi (SSID, от 1 до 32 символов).");
+        }
+      }
+      const wp = byId("wiz-wifi-pass").value || "";
+      if (wp && (wp.length < 8 || wp.length > 63)) {
+        return markWizInvalid("wiz-wifi-pass", "Пароль Wi-Fi должен быть от 8 до 63 символов (или оставьте поле пустым).");
+      }
+    }
+    if (step === 3) {
+      const np = byId("wiz-new-pass").value || "";
+      if (np && np.length < 6) {
+        return markWizInvalid("wiz-new-pass", "Новый пароль веб-панели должен быть не короче 6 символов (или оставьте поле пустым).");
+      }
+    }
+    return true;
+  }
+
+  function setWizardBusy(busy, skip) {
+    wizBusy = busy;
+    ["wiz-skip", "wiz-prev", "wiz-next", "wiz-finish", "wiz-close"].forEach((id) => {
+      const el = byId(id);
+      if (el) el.disabled = busy;
+    });
+    const fin = byId("wiz-finish");
+    if (fin) fin.textContent = busy && !skip ? "Применение..." : "Применить и начать";
+    const sk = byId("wiz-skip");
+    if (sk) sk.textContent = busy && skip ? "Сохранение..." : "Пропустить";
+  }
+
   function renderWizardStep() {
     const ov = byId("setup-wizard-modal");
     if (!ov) return;
@@ -1218,44 +1288,87 @@
     byId("wiz-new-pass").value = "";
     ov.querySelectorAll(".shell-choice").forEach((c) => c.classList.toggle("selected", c.dataset.shell === wizShell));
     ov.classList.remove("hidden");
+    setWizardError("");
+    setWizardBusy(false, false);
     renderWizardStep();
   }
 
   function closeSetupWizard() {
     const ov = byId("setup-wizard-modal");
     if (ov) ov.classList.add("hidden");
+    setWizardError("");
   }
 
   async function submitWizard(skip) {
+    if (wizBusy) return;
+    if (!skip) {
+      if (!validateWizardStep(2)) {
+        wizStep = 2;
+        renderWizardStep();
+        validateWizardStep(2);
+        return;
+      }
+      if (!validateWizardStep(3)) {
+        wizStep = 3;
+        renderWizardStep();
+        validateWizardStep(3);
+        return;
+      }
+    }
+
+    const langVal = (byId("wiz-lang") && byId("wiz-lang").value) || prefs.language || "ru";
+    const modeVal = wizShell === "classic" ? "classic" : "desktop";
     const body = {
       skip: !!skip,
-      language: byId("wiz-lang").value,
-      ui_mode: wizShell,
+      language: langVal,
+      ui_mode: modeVal,
     };
     if (!skip) {
-      body.hostname = byId("wiz-hostname").value.trim();
-      body.timezone = byId("wiz-tz").value;
-      body.wan_mode = byId("wiz-wan-mode").value;
-      body.lan_ip = byId("wiz-lan-ip").value.trim();
-      body.wifi_enabled = byId("wiz-wifi-en").checked;
-      body.wifi_ssid = byId("wiz-wifi-ssid").value.trim();
+      body.hostname = (byId("wiz-hostname").value || "").trim();
+      body.timezone = (byId("wiz-tz").value || "Europe/Moscow");
+      body.wan_mode = (byId("wiz-wan-mode").value || "dhcp");
+      body.lan_ip = (byId("wiz-lan-ip").value || "").trim();
+      body.wifi_enabled = !!byId("wiz-wifi-en").checked;
+      body.wifi_ssid = (byId("wiz-wifi-ssid").value || "").trim();
       if (byId("wiz-wifi-pass").value) body.wifi_pass = byId("wiz-wifi-pass").value;
-      body.wifi_band = byId("wiz-wifi-band").value;
-      body.ids_enabled = byId("wiz-ids").checked;
-      body.adblock_enabled = byId("wiz-adblock").checked;
+      body.wifi_band = (byId("wiz-wifi-band").value || "2.4g");
+      body.ids_enabled = !!byId("wiz-ids").checked;
+      body.adblock_enabled = !!byId("wiz-adblock").checked;
       if (byId("wiz-new-pass").value) body.new_password = byId("wiz-new-pass").value;
     }
+
+    setWizardError("");
+    setWizardBusy(true, !!skip);
     try {
       const r = await req("/api/setup/complete", { method: "POST", body });
       prefs.setup_completed = true;
-      prefs.ui_mode = r.ui_mode || wizShell;
-      prefs.language = r.language || body.language;
+      prefs.ui_mode = (r && r.ui_mode) || modeVal;
+      prefs.language = (r && r.language) || langVal;
       if (window.setLang) window.setLang(prefs.language);
       closeSetupWizard();
       setUIMode(prefs.ui_mode, false);
-      showToast(r.warning ? "Готово (с предупреждением): " + r.warning : "Первоначальная настройка сохранена!");
+      if (r && r.applying_net) {
+        showToast("Настройки сохранены! Сетевые параметры применяются в фоне...");
+      } else {
+        showToast(r && r.warning ? "Готово (с предупреждением): " + r.warning : "Первоначальная настройка сохранена!");
+      }
     } catch (e) {
-      showToast(e.message, true);
+      const msg = (e && e.message) || "Ошибка сохранения настроек";
+      if (skip) {
+        try {
+          await req("/api/ui/prefs", { method: "POST", body: { setup_completed: true, ui_mode: modeVal } });
+        } catch (_) {}
+        prefs.setup_completed = true;
+        prefs.ui_mode = modeVal;
+        closeSetupWizard();
+        setUIMode(prefs.ui_mode, false);
+        showToast("Мастер пропущен (" + msg + ")", true);
+      } else {
+        setWizardError(msg);
+        showToast(msg, true);
+      }
+    } finally {
+      setWizardBusy(false, false);
     }
   }
 
@@ -1303,9 +1416,13 @@
       if (prefs.language && window.setLang) window.setLang(prefs.language);
     } catch (_) {}
     if (!prefs.setup_completed) {
+      const dv = byId("desktop-view");
+      const av = byId("app-view");
+      if (av) av.classList.add("hidden");
+      if (dv) dv.classList.remove("hidden");
+      document.body.classList.add("desktop-active");
+      applyDesktopTheme();
       openSetupWizard();
-      // Render chosen background behind wizard
-      setUIMode(prefs.ui_mode || "desktop", false);
     } else {
       setUIMode(prefs.ui_mode || "desktop", false);
     }
@@ -1416,11 +1533,24 @@
           ov.querySelectorAll(".shell-choice").forEach((x) => x.classList.toggle("selected", x === c));
         };
       });
+      ov.querySelectorAll(".wiz-step-dot").forEach((d) => {
+        d.onclick = () => {
+          setWizardError("");
+          wizStep = Number(d.dataset.step) || 1;
+          renderWizardStep();
+        };
+      });
       const wl = byId("wiz-lang");
       if (wl) wl.onchange = () => { if (window.setLang) window.setLang(wl.value); };
-      byId("wiz-prev").onclick = () => { wizStep = Math.max(1, wizStep - 1); renderWizardStep(); };
-      byId("wiz-next").onclick = () => { wizStep = Math.min(4, wizStep + 1); renderWizardStep(); };
+      byId("wiz-prev").onclick = () => { setWizardError(""); wizStep = Math.max(1, wizStep - 1); renderWizardStep(); };
+      byId("wiz-next").onclick = () => {
+        if (!validateWizardStep(wizStep)) return;
+        wizStep = Math.min(4, wizStep + 1);
+        renderWizardStep();
+      };
       byId("wiz-skip").onclick = () => submitWizard(true);
+      const wClose = byId("wiz-close");
+      if (wClose) wClose.onclick = () => submitWizard(true);
       byId("wiz-finish").onclick = () => submitWizard(false);
     }
   });
