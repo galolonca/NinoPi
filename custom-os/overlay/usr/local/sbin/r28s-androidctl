@@ -24,9 +24,12 @@ START_LOG="/var/log/r28s/android-start.log"
 mkdir -p "${DATA_DIR}" "${MICROG_DIR}" /var/lib/r28s/apks /var/log/r28s
 
 set_op_state() {
-    local op="$1" msg="${2:-}" tmp
+    local op="$1" msg="${2:-}" pct="${3:-0}" stage="${4:-}" tmp
+    case "${pct}" in ''|*[!0-9]*) pct=0 ;; esac
+    [ "${pct}" -gt 100 ] && pct=100
     tmp="$(mktemp /run/r28s-android-op.XXXXXX.json)"
-    jq -n --arg op "${op}" --arg msg "${msg}" '{operation: $op, message: $msg}' > "${tmp}"
+    jq -n --arg op "${op}" --arg msg "${msg}" --argjson pct "${pct}" --arg stage "${stage}" \
+        '{operation: $op, message: $msg, progress: $pct, stage: $stage}' > "${tmp}"
     mv -f "${tmp}" "${OP_STATE_FILE}"
 }
 
@@ -40,6 +43,36 @@ op_worker_alive() {
         kill -0 "${pid}" 2>/dev/null && return 0
     fi
     return 1
+}
+
+other_op_worker_alive() {
+    if [ -f "${OP_PID_FILE}" ]; then
+        local pid
+        pid="$(cat "${OP_PID_FILE}" 2>/dev/null || true)"
+        case "${pid}" in
+            ''|*[!0-9]*) return 1 ;;
+        esac
+        [ "${pid}" = "$$" ] && return 1
+        kill -0 "${pid}" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
+release_op_pid() {
+    if [ -f "${OP_PID_FILE}" ]; then
+        local pid
+        pid="$(cat "${OP_PID_FILE}" 2>/dev/null || true)"
+        if [ "${pid}" = "$$" ]; then
+            rm -f "${OP_PID_FILE}"
+        fi
+    fi
+}
+
+claim_op_pid() {
+    if ! other_op_worker_alive; then
+        echo "$$" > "${OP_PID_FILE}"
+        trap 'release_op_pid' EXIT
+    fi
 }
 
 stop_op_worker() {
@@ -206,6 +239,8 @@ cmd_status() {
     local disk_free_mb="0"
     local operation="idle"
     local op_message=""
+    local op_progress="0"
+    local op_stage=""
     local log_tail=""
 
     image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
@@ -224,10 +259,15 @@ cmd_status() {
     if [ -r "${OP_STATE_FILE}" ]; then
         operation="$(jq -r '.operation // "idle"' "${OP_STATE_FILE}" 2>/dev/null || echo idle)"
         op_message="$(jq -r '.message // ""' "${OP_STATE_FILE}" 2>/dev/null || echo "")"
+        op_progress="$(jq -r '.progress // 0' "${OP_STATE_FILE}" 2>/dev/null || echo 0)"
+        op_stage="$(jq -r '.stage // ""' "${OP_STATE_FILE}" 2>/dev/null || echo "")"
+        case "${op_progress}" in ''|*[!0-9]*) op_progress="0" ;; esac
     fi
-    if { [ "${operation}" = "pulling" ] || [ "${operation}" = "loading" ] || [ "${operation}" = "starting" ]; } && ! op_worker_alive; then
+    if { [ "${operation}" = "pulling" ] || [ "${operation}" = "loading" ] || [ "${operation}" = "starting" ] || [ "${operation}" = "installing" ] || [ "${operation}" = "launching" ]; } && ! op_worker_alive; then
         operation="idle"
         op_message=""
+        op_progress="0"
+        op_stage=""
     fi
     if [ "${operation}" = "pulling" ] && [ -s "${START_LOG}" ]; then
         local pull_line
@@ -298,6 +338,8 @@ cmd_status() {
         --argjson disk_free_mb "${disk_free_mb}" \
         --arg operation "${operation}" \
         --arg op_message "${op_message}" \
+        --argjson op_progress "${op_progress}" \
+        --arg op_stage "${op_stage}" \
         --arg log_tail "${log_tail}" \
         --argjson mem_used_mb "${mem_mb}" \
         --arg adb_state "${adb_state}" \
@@ -323,6 +365,8 @@ cmd_status() {
             disk_free_mb: $disk_free_mb,
             operation: $operation,
             op_message: $op_message,
+            op_progress: $op_progress,
+            op_stage: $op_stage,
             log_tail: $log_tail,
             mem_used_mb: $mem_used_mb,
             adb_state: $adb_state,
@@ -340,6 +384,7 @@ cmd_status() {
 
 _create_and_boot_container() {
     local image="$1"
+    local keep_op="${2:-0}"
     local mem_limit width height dpi swap_limit
     mem_limit="$(jq -r '.android.mem_limit_mb // 720' "${CFG}")"
     width="$(jq -r '.android.width // 540' "${CFG}")"
@@ -347,6 +392,7 @@ _create_and_boot_container() {
     dpi="$(jq -r '.android.dpi // 240' "${CFG}")"
     swap_limit="$(( mem_limit + 560 ))"
 
+    set_op_state "starting" "Проверка Docker и сети контейнера..." 15 "docker"
     ensure_binderfs
     ensure_docker
     ensure_network
@@ -372,13 +418,14 @@ _create_and_boot_container() {
         fi
     fi
 
+    set_op_state "starting" "Запуск контейнера Android..." 30 "container"
     if docker inspect "${CONTAINER}" >/dev/null 2>&1; then
         local st
         st="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}")"
         if [ "${st}" != "running" ]; then
             echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting existing container ${CONTAINER}..." >>"${START_LOG}"
             docker start "${CONTAINER}" >>"${START_LOG}" 2>&1 || {
-                set_op_state "error" "Не удалось запустить контейнер Android (см. лог ниже)"
+                set_op_state "error" "Не удалось запустить контейнер Android (см. лог ниже)" 0 "error"
                 return 1
             }
         fi
@@ -409,13 +456,13 @@ _create_and_boot_container() {
             "androidboot.redroid_net_ndns=2" \
             "androidboot.redroid_net_dns1=1.1.1.1" \
             "androidboot.redroid_net_dns2=8.8.8.8" >>"${START_LOG}" 2>&1 || {
-                set_op_state "error" "Не удалось создать контейнер Android (см. лог ниже)"
+                set_op_state "error" "Не удалось создать контейнер Android (см. лог ниже)" 0 "error"
                 return 1
             }
     fi
 
     # Wait up to 90s for Android boot completion, aborting early if container crashes
-    local i bc cstate
+    local i bc cstate elapsed pct
     for i in $(seq 1 45); do
         cstate="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)"
         if [ "${cstate}" = "exited" ] || [ "${cstate}" = "dead" ] || [ "${cstate}" = "absent" ]; then
@@ -423,26 +470,36 @@ _create_and_boot_container() {
                 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Container ${CONTAINER} stopped early (state=${cstate})."
                 docker logs --tail 30 "${CONTAINER}" 2>&1 || true
             } >>"${START_LOG}"
-            set_op_state "error" "Контейнер Android завершился сразу после запуска (см. лог ниже)"
+            set_op_state "error" "Контейнер Android завершился сразу после запуска (см. лог ниже)" 0 "error"
             return 1
         fi
+        elapsed=$(( i * 2 ))
         if adb_ready; then
             bc="$(adb -s "${ADB_TARGET}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             if [ "${bc}" = "1" ]; then
                 break
             fi
+            pct=$(( 75 + (i * 15) / 45 ))
+            [ "${pct}" -gt 90 ] && pct=90
+            set_op_state "starting" "ADB подключён, завершение загрузки Android (${elapsed}с)..." "${pct}" "boot_finish"
+        else
+            pct=$(( 35 + (i * 40) / 45 ))
+            set_op_state "starting" "Запуск системы Android и ожидание ADB (${elapsed}с)..." "${pct}" "boot"
         fi
         sleep 2
     done
 
     if adb_ready; then
+        set_op_state "starting" "Оптимизация Android и синхронизация сети..." 93 "debloat"
         debloat_android
         cmd_route_sync --quiet || true
-        set_op_state "idle" ""
+        if [ "${keep_op}" != "1" ]; then
+            set_op_state "idle" "" 100 "done"
+        fi
         echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Android container ready (ADB connected)." >>"${START_LOG}"
         return 0
     fi
-    set_op_state "error" "Контейнер запущен, но ADB не ответил за 90с (см. лог ниже)"
+    set_op_state "error" "Контейнер запущен, но ADB не ответил за 90с (см. лог ниже)" 0 "error"
     return 1
 }
 
@@ -467,16 +524,17 @@ _import_bundled_image() {
             fi
             ;;
     esac
-    set_op_state "loading" "Подготовка встроенного образа Android (${image}, офлайн)..."
+    set_op_state "loading" "Распаковка встроенного образа Android (${image}, офлайн)..." 20 "import"
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Importing offline bundled image ${BUNDLED_TAR} (${image})..." >>"${START_LOG}"
     if ! zstd -dc "${BUNDLED_TAR}" | docker load >>"${START_LOG}" 2>&1; then
-        set_op_state "error" "Не удалось распаковать встроенный образ Android (см. лог ниже)."
+        set_op_state "error" "Не удалось распаковать встроенный образ Android (см. лог ниже)." 0 "error"
         return 1
     fi
     if ! docker image inspect "${image}" >/dev/null 2>&1; then
-        set_op_state "error" "Не удалось распаковать встроенный образ Android (образ ${image} отсутствует после загрузки)."
+        set_op_state "error" "Не удалось распаковать встроенный образ Android (образ ${image} отсутствует после загрузки)." 0 "error"
         return 1
     fi
+    set_op_state "loading" "Образ Android распакован и проверен" 48 "import_done"
     # Free ~650 MB on small SD cards after successful import; keep archive as recovery backup on larger cards
     local post_mb
     post_mb="$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}' || true)"
@@ -499,12 +557,11 @@ cmd_preload_bundled() {
     local image
     image="$(bundled_image_ref)"
     docker image inspect "${image}" >/dev/null 2>&1 && return 0
-    op_worker_alive && return 0
-    echo "$$" > "${OP_PID_FILE}"
-    trap 'rm -f "${OP_PID_FILE}"' EXIT
+    other_op_worker_alive && return 0
+    claim_op_pid
     printf '[%s] Boot-time offline preload for %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
     if _import_bundled_image "${image}"; then
-        set_op_state "idle" ""
+        set_op_state "idle" "" 100 "done"
         echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Preload finished for ${image}." >>"${START_LOG}"
     fi
 }
@@ -512,13 +569,13 @@ cmd_preload_bundled() {
 cmd_worker_start() {
     local image="${1:-$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")}"
     echo "$$" > "${OP_PID_FILE}"
-    trap 'rm -f "${OP_PID_FILE}"' EXIT
+    trap 'release_op_pid' EXIT
 
     if ! docker image inspect "${image}" >/dev/null 2>&1; then
         if bundled_seed_matches "${image}"; then
             _import_bundled_image "${image}" || exit 1
         else
-            set_op_state "pulling" "Скачивание образа ${image} (~600–800 МБ)..."
+            set_op_state "pulling" "Скачивание образа ${image} (~600–800 МБ)..." 15 "import"
             echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Pulling ${image}..." >>"${START_LOG}"
             if ! docker pull "${image}" >>"${START_LOG}" 2>&1; then
                 local tail_err msg
@@ -528,13 +585,13 @@ cmd_worker_start() {
                 else
                     msg="Не удалось скачать образ ${image} (подробности в логе ниже)."
                 fi
-                set_op_state "error" "${msg}"
+                set_op_state "error" "${msg}" 0 "error"
                 exit 1
             fi
         fi
     fi
 
-    set_op_state "starting" "Образ готов. Запуск контейнера Android и ожидание ADB..."
+    set_op_state "starting" "Образ готов. Запуск контейнера Android и ожидание ADB..." 50 "container"
     _create_and_boot_container "${image}" || exit 1
 }
 
@@ -580,11 +637,11 @@ cmd_start() {
                     fi
                     ;;
             esac
-            if op_worker_alive; then
+            if other_op_worker_alive; then
                 cmd_status
                 return 0
             fi
-            set_op_state "loading" "Подготовка встроенного образа Android (${image}, офлайн)..."
+            set_op_state "loading" "Подготовка встроенного образа Android (${image}, офлайн)..." 12 "import"
             printf '[%s] Starting offline bundled import & boot for %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
             spawn_worker_start "${image}"
             cmd_status
@@ -592,7 +649,7 @@ cmd_start() {
         fi
         if ! wan_has_default_route; then
             local msg="Нет выхода в интернет на WAN (нет маршрута по умолчанию). Подключите интернет-кабель в порт WAN, чтобы скачать пользовательский образ Android (${image}), или верните встроенный образ ${DEFAULT_IMAGE}."
-            set_op_state "error" "${msg}"
+            set_op_state "error" "${msg}" 0 "error"
             echo "${msg}" >&2
             exit 1
         fi
@@ -603,41 +660,44 @@ cmd_start() {
             *)
                 if [ "${avail_mb}" -lt 1600 ]; then
                     local smsg="Недостаточно свободного места для образа Android (${avail_mb} МБ свободно в /var/lib/docker, нужно минимум 1600 МБ)."
-                    set_op_state "error" "${smsg}"
+                    set_op_state "error" "${smsg}" 0 "error"
                     echo "${smsg}" >&2
                     exit 1
                 fi
                 ;;
         esac
-        if op_worker_alive; then
+        if other_op_worker_alive; then
             cmd_status
             return 0
         fi
-        set_op_state "pulling" "Скачивание образа ${image} (~600–800 МБ)..."
+        set_op_state "pulling" "Скачивание образа ${image} (~600–800 МБ)..." 10 "import"
         printf '[%s] Starting background download & boot for %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
         spawn_worker_start "${image}"
         cmd_status
         return 0
     fi
 
-    set_op_state "starting" "Запуск контейнера Android..."
+    claim_op_pid
+    set_op_state "starting" "Запуск контейнера Android..." 10 "docker"
     printf '[%s] Starting Android from cached image %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
     _create_and_boot_container "${image}" || true
     cmd_status
 }
 
 ensure_android_ready() {
+    local keep_op="${1:-0}"
     if adb_ready; then
         return 0
     fi
+    set_op_state "starting" "Проверка Docker и сети контейнера..." 12 "docker"
     ensure_docker
     ensure_network
     local image
     image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
     if docker image inspect "${image}" >/dev/null 2>&1; then
-        set_op_state "starting" "Автозапуск контейнера Android..."
+        set_op_state "starting" "Автозапуск контейнера Android..." 20 "container"
         printf '[%s] Auto-starting Android container for APK operation...\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"${START_LOG}"
-        _create_and_boot_container "${image}" || true
+        _create_and_boot_container "${image}" "${keep_op}" || true
         if ! adb_ready; then
             echo "Не удалось дождаться загрузки Android/ADB (см. лог вверху вкладки)" >&2
             exit 1
@@ -645,33 +705,28 @@ ensure_android_ready() {
         return 0
     fi
     if bundled_seed_matches "${image}"; then
-        if op_worker_alive; then
+        if other_op_worker_alive; then
             local wi
             for wi in $(seq 1 45); do
-                if docker image inspect "${image}" >/dev/null 2>&1 || ! op_worker_alive; then
+                if docker image inspect "${image}" >/dev/null 2>&1 || ! other_op_worker_alive; then
                     break
                 fi
                 sleep 2
             done
         fi
-        if ! docker image inspect "${image}" >/dev/null 2>&1 && ! op_worker_alive; then
-            echo "$$" > "${OP_PID_FILE}"
-            trap 'rm -f "${OP_PID_FILE}"' EXIT
+        if ! docker image inspect "${image}" >/dev/null 2>&1 && ! other_op_worker_alive; then
+            claim_op_pid
             printf '[%s] Importing offline bundled image %s for APK operation...\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
             if ! _import_bundled_image "${image}"; then
                 local ierr=""
                 [ -r "${OP_STATE_FILE}" ] && ierr="$(jq -r '.message // ""' "${OP_STATE_FILE}" 2>/dev/null || true)"
-                rm -f "${OP_PID_FILE}"
-                trap - EXIT
                 echo "${ierr:-Не удалось распаковать встроенный образ Android (см. лог вверху вкладки).}" >&2
                 exit 1
             fi
-            rm -f "${OP_PID_FILE}"
-            trap - EXIT
         fi
         if docker image inspect "${image}" >/dev/null 2>&1; then
-            set_op_state "starting" "Автозапуск контейнера Android..."
-            _create_and_boot_container "${image}" || true
+            set_op_state "starting" "Автозапуск контейнера Android..." 50 "container"
+            _create_and_boot_container "${image}" "${keep_op}" || true
             if adb_ready; then
                 return 0
             fi
@@ -683,11 +738,11 @@ ensure_android_ready() {
     fi
     if ! wan_has_default_route; then
         local msg="Образ Android ещё не скачан, а на WAN нет интернета (нет маршрута по умолчанию). Подключите интернет-кабель в порт WAN или выберите встроенный образ ${DEFAULT_IMAGE}."
-        set_op_state "error" "${msg}"
+        set_op_state "error" "${msg}" 0 "error"
         echo "${msg}" >&2
         exit 1
     fi
-    if op_worker_alive; then
+    if other_op_worker_alive; then
         local cur_msg=""
         if [ -r "${OP_STATE_FILE}" ]; then
             cur_msg="$(jq -r '.message // ""' "${OP_STATE_FILE}" 2>/dev/null || true)"
@@ -700,7 +755,7 @@ ensure_android_ready() {
         printf '%s\n' "${cerr:-Не удалось запустить загрузку образа Android}" >&2
         exit 1
     fi
-    if ! op_worker_alive && ! docker image inspect "${image}" >/dev/null 2>&1; then
+    if ! other_op_worker_alive && ! docker image inspect "${image}" >/dev/null 2>&1; then
         local err_msg=""
         if [ -r "${OP_STATE_FILE}" ]; then
             err_msg="$(jq -r '.message // ""' "${OP_STATE_FILE}" 2>/dev/null || true)"
@@ -739,15 +794,18 @@ cmd_reset() {
 }
 
 cmd_install_microg() {
-    ensure_android_ready
+    claim_op_pid
+    ensure_android_ready 1
 
     local meta gms_url vending_url gms_apk vending_apk
     gms_apk="${MICROG_DIR}/com.google.android.gms.apk"
     vending_apk="${MICROG_DIR}/com.android.vending.apk"
 
     if [ ! -s "${gms_apk}" ] || [ ! -s "${vending_apk}" ]; then
+        set_op_state "installing" "Скачивание APK microG..." 65 "microg_dl"
         meta="$(curl -fSL --retry 3 --connect-timeout 20 -H 'User-Agent: r28s-os/2.1' \
             'https://api.github.com/repos/microg/GmsCore/releases/latest')" || {
+                set_op_state "error" "Не удалось загрузить microG с GitHub (нет встроенных APK и нет доступа в интернет)." 0 "error"
                 echo "Не удалось загрузить microG с GitHub (нет встроенных APK и нет доступа в интернет)." >&2
                 exit 1
             }
@@ -762,9 +820,12 @@ cmd_install_microg() {
         mv -f "${vending_apk}.tmp" "${vending_apk}"
     fi
 
+    set_op_state "installing" "Установка microG GmsCore..." 76 "microg_gms"
     adb -s "${ADB_TARGET}" install -r -g "${gms_apk}" >/var/log/r28s/microg-install.log 2>&1
+    set_op_state "installing" "Установка microG FakeStore Companion..." 86 "microg_vending"
     adb -s "${ADB_TARGET}" install -r -g "${vending_apk}" >>/var/log/r28s/microg-install.log 2>&1
 
+    set_op_state "installing" "Выдача разрешений microG..." 94 "microg_perms"
     local perm
     for perm in \
         android.permission.ACCESS_FINE_LOCATION \
@@ -780,23 +841,37 @@ cmd_install_microg() {
     adb -s "${ADB_TARGET}" shell dumpsys deviceidle whitelist +com.google.android.gms >/dev/null 2>&1 || true
     adb -s "${ADB_TARGET}" shell dumpsys deviceidle whitelist +com.android.vending >/dev/null 2>&1 || true
 
+    set_op_state "idle" "" 100 "done"
     cmd_status
 }
 
 cmd_install_apk() {
     local apk_path="${1:-}"
     [ -s "${apk_path}" ] || { echo "APK file not found: ${apk_path}" >&2; exit 1; }
-    ensure_android_ready
+    claim_op_pid
+    ensure_android_ready 1
 
-    local before after new_pkg
+    set_op_state "installing" "Установка APK в Android (adb install)..." 80 "adb_install"
+    local before after new_pkg adb_out err_line
     before="$(adb -s "${ADB_TARGET}" shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort || true)"
-    adb -s "${ADB_TARGET}" install -r -g "${apk_path}"
+    if ! adb_out="$(adb -s "${ADB_TARGET}" install -r -g "${apk_path}" 2>&1)"; then
+        printf '[%s] adb install failed:\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${adb_out}" >>"${START_LOG}"
+        err_line="$(printf '%s\n' "${adb_out}" | tr -d '\r' | grep -v '^[[:space:]]*$' | tail -n 1 || true)"
+        set_op_state "error" "Ошибка установки APK: ${err_line:-неизвестная ошибка adb}" 0 "error"
+        printf '%s\n' "${adb_out}" >&2
+        exit 1
+    fi
+    printf '[%s] adb install ok:\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${adb_out}" >>"${START_LOG}"
+
+    set_op_state "installing" "Настройка разрешений и списка приложений..." 95 "finalize"
     after="$(adb -s "${ADB_TARGET}" shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort || true)"
     new_pkg="$(comm -13 <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | head -n1 || true)"
     if [ -n "${new_pkg}" ]; then
         adb -s "${ADB_TARGET}" shell dumpsys deviceidle whitelist "+${new_pkg}" >/dev/null 2>&1 || true
+        set_op_state "idle" "" 100 "done"
         jq -n --arg pkg "${new_pkg}" '{ok: true, package: $pkg}'
     else
+        set_op_state "idle" "" 100 "done"
         jq -n '{ok: true, package: ""}'
     fi
 }
@@ -811,8 +886,11 @@ cmd_uninstall_apk() {
 cmd_launch_apk() {
     local pkg="${1:-}"
     [[ "${pkg}" =~ ^[A-Za-z][A-Za-z0-9._]*$ ]] || { echo "Invalid package name" >&2; exit 1; }
-    ensure_android_ready
+    claim_op_pid
+    ensure_android_ready 1
+    set_op_state "launching" "Запуск приложения ${pkg}..." 90 "launch"
     adb -s "${ADB_TARGET}" shell monkey -p "${pkg}" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+    set_op_state "idle" "" 100 "done"
 }
 
 cmd_screencap() {

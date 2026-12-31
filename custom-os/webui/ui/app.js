@@ -5,6 +5,16 @@ let currentCfg = null;
 let lastSys = null;
 let screenTimer = null;
 let androidPollTimer = null;
+let androidActionBusy = false;
+let androidOpStartMs = 0;
+let androidElapsedTimer = null;
+let androidLiveTimer = null;
+let androidLiveInFlight = false;
+let androidBannerHideTimer = null;
+let androidLastOpState = null;
+let apkInstallCtx = null;
+let apkLastProgState = null;
+let apkHideTimer = null;
 let dragStart = null;
 let selectedBoardPort = "wan";
 
@@ -544,6 +554,231 @@ async function loadDash() {
 }
 
 /* ==================== ANDROID APK SANDBOX ==================== */
+function fmtElapsedSec(ms) {
+  const s = Math.max(0, Math.floor((ms || 0) / 1000));
+  const m = Math.floor(s / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return `${m}:${sec}`;
+}
+
+function setStepPills(containerId, activeIndex, state) {
+  const box = $(containerId);
+  if (!box) return;
+  const pills = box.querySelectorAll(".op-step");
+  pills.forEach((pill, idx) => {
+    pill.classList.remove("done", "active", "err");
+    if (state === "done") {
+      pill.classList.add("done");
+    } else if (state === "err") {
+      if (idx < activeIndex) pill.classList.add("done");
+      else if (idx === activeIndex) pill.classList.add("err");
+    } else {
+      if (idx < activeIndex) pill.classList.add("done");
+      else if (idx === activeIndex) pill.classList.add("active");
+    }
+  });
+}
+
+function buildOpMetaText(pct, indeterminate, startMs, metaExtra) {
+  const parts = [];
+  if (typeof pct === "number" && !indeterminate && pct > 0) parts.push(`${Math.round(pct)}%`);
+  if (startMs > 0) parts.push(fmtElapsedSec(Date.now() - startMs));
+  if (metaExtra) parts.push(metaExtra);
+  return parts.join(" • ");
+}
+
+function renderAndroidOpPanel(opts) {
+  const banner = $("and-op-banner");
+  if (!banner) return;
+  if (androidBannerHideTimer) { clearTimeout(androidBannerHideTimer); androidBannerHideTimer = null; }
+  if (!opts || opts.mode === "hidden") {
+    androidLastOpState = null;
+    banner.className = "op-panel hidden";
+    return;
+  }
+  androidLastOpState = Object.assign({}, opts);
+  const mode = opts.mode || "active"; // active | ok | warn | err
+  banner.className = `op-panel is-${mode}`;
+  const spin = $("and-op-spin");
+  const icon = $("and-op-icon");
+  const textEl = $("and-op-text");
+  const metaEl = $("and-op-meta");
+  const bar = $("and-op-bar");
+  const fill = $("and-op-fill");
+  const steps = $("and-op-steps");
+
+  if (spin) spin.classList.toggle("hidden", mode !== "active");
+  if (icon) {
+    const ic = mode === "ok" ? "✅" : (mode === "err" ? "❌" : (mode === "warn" ? "⚠️" : ""));
+    icon.textContent = ic;
+    icon.classList.toggle("hidden", !ic);
+  }
+  if (textEl) textEl.textContent = opts.text || "";
+  if (metaEl) {
+    metaEl.textContent = buildOpMetaText(
+      opts.pct,
+      !!opts.indeterminate,
+      mode === "active" ? androidOpStartMs : 0,
+      opts.metaExtra || ""
+    );
+  }
+  const showBar = opts.showBar !== false && (mode === "active" || mode === "ok" || mode === "err");
+  if (bar && fill) {
+    bar.classList.toggle("hidden", !showBar);
+    if (opts.indeterminate && mode === "active") {
+      fill.classList.add("indeterminate");
+      fill.style.width = "";
+    } else {
+      fill.classList.remove("indeterminate");
+      const p = Math.max(0, Math.min(100, Number(opts.pct || 0)));
+      fill.style.width = p + "%";
+    }
+  }
+  const showSteps = !!opts.showSteps && (mode === "active" || mode === "ok" || mode === "err");
+  if (steps) {
+    steps.classList.toggle("hidden", !showSteps);
+    if (showSteps) {
+      const stMode = mode === "ok" ? "done" : (mode === "err" ? "err" : "active");
+      setStepPills("and-op-steps", typeof opts.stepIdx === "number" ? opts.stepIdx : 0, stMode);
+    }
+  }
+}
+
+function renderApkProgressPanel(opts) {
+  const box = $("apk-progress-box");
+  if (!box) return;
+  if (apkHideTimer) { clearTimeout(apkHideTimer); apkHideTimer = null; }
+  if (!opts || opts.mode === "hidden") {
+    apkLastProgState = null;
+    box.className = "op-panel hidden";
+    return;
+  }
+  apkLastProgState = Object.assign({}, opts);
+  const mode = opts.mode || "active";
+  box.className = `op-panel is-${mode}`;
+  const spin = $("apk-prog-spin");
+  const icon = $("apk-prog-icon");
+  const textEl = $("apk-prog-text");
+  const metaEl = $("apk-prog-meta");
+  const bar = $("apk-prog-bar");
+  const fill = $("apk-prog-fill");
+  const steps = $("apk-prog-steps");
+
+  if (spin) spin.classList.toggle("hidden", mode !== "active");
+  if (icon) {
+    const ic = mode === "ok" ? "✅" : (mode === "err" ? "❌" : (mode === "warn" ? "⚠️" : ""));
+    icon.textContent = ic;
+    icon.classList.toggle("hidden", !ic);
+  }
+  if (textEl) textEl.textContent = opts.text || "";
+  if (metaEl) {
+    const startMs = mode === "active" && apkInstallCtx ? apkInstallCtx.startMs : 0;
+    metaEl.textContent = buildOpMetaText(opts.pct, !!opts.indeterminate, startMs, opts.metaExtra || "");
+  }
+  if (bar && fill) {
+    bar.classList.toggle("hidden", mode === "warn");
+    if (opts.indeterminate && mode === "active") {
+      fill.classList.add("indeterminate");
+      fill.style.width = "";
+    } else {
+      fill.classList.remove("indeterminate");
+      const p = Math.max(0, Math.min(100, Number(opts.pct || 0)));
+      fill.style.width = p + "%";
+    }
+  }
+  if (steps) {
+    const stMode = mode === "ok" ? "done" : (mode === "err" ? "err" : "active");
+    setStepPills("apk-prog-steps", typeof opts.stepIdx === "number" ? opts.stepIdx : 0, stMode);
+  }
+}
+
+function setAndroidButtonsBusy(busy, activeAction) {
+  const ids = [
+    ["btn-and-start", "start"],
+    ["btn-and-stop", "stop"],
+    ["btn-and-restart", "restart"],
+    ["btn-and-microg", "install-microg"],
+    ["btn-and-reset", "reset"],
+  ];
+  ids.forEach(([id, act]) => {
+    const el = $(id);
+    if (!el) return;
+    if (!el.dataset.origLabel) el.dataset.origLabel = el.textContent;
+    el.disabled = !!busy;
+    if (busy && activeAction === act) {
+      el.textContent = "⏳ " + el.dataset.origLabel + "...";
+    } else {
+      el.textContent = el.dataset.origLabel;
+    }
+  });
+}
+
+function startAndroidElapsedTicker() {
+  if (androidElapsedTimer) return;
+  androidElapsedTimer = setInterval(() => {
+    const hasAndActive = androidLastOpState && androidLastOpState.mode === "active";
+    const hasApkActive = apkLastProgState && apkLastProgState.mode === "active";
+    if (!hasAndActive && !hasApkActive) {
+      clearInterval(androidElapsedTimer);
+      androidElapsedTimer = null;
+      return;
+    }
+    if (hasAndActive) {
+      const metaEl = $("and-op-meta");
+      if (metaEl) {
+        metaEl.textContent = buildOpMetaText(
+          androidLastOpState.pct,
+          !!androidLastOpState.indeterminate,
+          androidOpStartMs,
+          androidLastOpState.metaExtra || ""
+        );
+      }
+    }
+    if (hasApkActive) {
+      const metaEl = $("apk-prog-meta");
+      if (metaEl) {
+        metaEl.textContent = buildOpMetaText(
+          apkLastProgState.pct,
+          !!apkLastProgState.indeterminate,
+          apkInstallCtx ? apkInstallCtx.startMs : 0,
+          apkLastProgState.metaExtra || ""
+        );
+      }
+    }
+  }, 1000);
+}
+
+function startAndroidLivePolling() {
+  if (!androidOpStartMs) androidOpStartMs = Date.now();
+  startAndroidElapsedTicker();
+  if (androidLiveTimer) return;
+  androidLiveTimer = setInterval(async () => {
+    if (androidLiveInFlight) return;
+    androidLiveInFlight = true;
+    try {
+      const st = await api("/api/android/status");
+      renderAndroid(st);
+    } catch (_) {
+      // Ignore transient poll errors while heavy Docker/boot operations run
+    } finally {
+      androidLiveInFlight = false;
+    }
+  }, 1500);
+}
+
+function stopAndroidLivePolling() {
+  if (androidLiveTimer) { clearInterval(androidLiveTimer); androidLiveTimer = null; }
+  androidLiveInFlight = false;
+}
+
+function resolveAndroidStep(op, stage) {
+  if (stage === "docker") return 0;
+  if (op === "loading" || op === "pulling" || stage === "import" || stage === "import_done") return 1;
+  if (op === "starting" || stage === "container" || stage === "boot" || stage === "boot_finish" || stage === "debloat") return 2;
+  if (op === "installing" || op === "launching" || stage === "adb_install" || stage === "finalize" || stage === "microg_dl" || stage === "microg_gms" || stage === "microg_vending" || stage === "microg_perms" || stage === "launch") return 3;
+  return 0;
+}
+
 function renderAndroid(st) {
   $("and-docker").textContent = st.docker_running ? "готов (авто)" : "запустится автоматически";
   const imgStateEl = $("and-img-state");
@@ -578,36 +813,83 @@ function renderAndroid(st) {
   if (imgInput && st.image && (!imgInput.value || document.activeElement !== imgInput)) {
     imgInput.value = st.image;
   }
-  const banner = $("and-op-banner");
   const logWrap = $("and-log-wrap");
   const logEl = $("and-log");
   if (logEl) logEl.textContent = st.log_tail || "Логов пока нет";
   if (androidPollTimer) { clearTimeout(androidPollTimer); androidPollTimer = null; }
-  if (banner) {
-    if (st.operation === "loading" || st.operation === "pulling" || st.operation === "starting") {
-      banner.classList.remove("hidden");
-      banner.style.borderColor = "#3b82f6";
-      banner.style.background = "rgba(59,130,246,.12)";
-      banner.style.color = "#93c5fd";
-      banner.textContent = st.op_message || (st.operation === "loading" ? "Подготовка встроенного образа Android (офлайн)..." : (st.operation === "pulling" ? "Скачивание образа Android..." : "Запуск контейнера Android..."));
-      if (logWrap) logWrap.open = true;
-      androidPollTimer = setTimeout(loadAndroid, 3000);
-    } else if (st.operation === "error" && st.op_message) {
-      banner.classList.remove("hidden");
-      banner.style.borderColor = "#ef4444";
-      banner.style.background = "rgba(239,68,68,.12)";
-      banner.style.color = "#fca5a5";
-      banner.textContent = st.op_message;
-      if (logWrap) logWrap.open = true;
-    } else if (!st.image_cached && !st.image_bundled && st.wan_online === false) {
-      banner.classList.remove("hidden");
-      banner.style.borderColor = "#f59e0b";
-      banner.style.background = "rgba(245,158,11,.12)";
-      banner.style.color = "#fcd34d";
-      banner.textContent = "Нет интернета на WAN — подключите кабель интернета в порт WAN, чтобы скачать пользовательский образ Android, или верните встроенный образ redroid/redroid:11.0.0-latest.";
-    } else {
-      banner.classList.add("hidden");
-      banner.textContent = "";
+
+  const activeOps = ["loading", "pulling", "starting", "installing", "launching"];
+  const isBackendActive = activeOps.includes(st.operation);
+  const opPct = Math.max(0, Math.min(100, Number(st.op_progress || 0)));
+  const opStage = st.op_stage || "";
+
+  if (isBackendActive) {
+    if (!androidOpStartMs) androidOpStartMs = Date.now();
+    const defaultMsg =
+      st.operation === "loading" ? "Подготовка встроенного образа Android (офлайн)..." :
+      st.operation === "pulling" ? "Скачивание образа Android..." :
+      st.operation === "installing" ? "Установка пакета в Android..." :
+      st.operation === "launching" ? "Запуск приложения в Android..." :
+      "Запуск контейнера Android...";
+    const msg = st.op_message || defaultMsg;
+    renderAndroidOpPanel({
+      mode: "active",
+      text: msg,
+      pct: opPct,
+      indeterminate: opPct <= 0,
+      stepIdx: resolveAndroidStep(st.operation, opStage),
+      showBar: true,
+      showSteps: true,
+    });
+    startAndroidElapsedTicker();
+    if (logWrap) logWrap.open = true;
+    if (!androidLiveTimer) {
+      androidPollTimer = setTimeout(loadAndroid, 2000);
+    }
+    // Mirror live backend progress into the APK installation panel when uploading/installing
+    if (apkInstallCtx && apkInstallCtx.phase === "backend") {
+      if (st.operation === "installing") {
+        const mapped = Math.max(76, Math.min(96, opPct || 82));
+        renderApkProgressPanel({
+          mode: "active",
+          text: msg,
+          pct: mapped,
+          indeterminate: false,
+          stepIdx: 2,
+        });
+      } else {
+        const mapped = 25 + Math.round((opPct / 100) * 50);
+        renderApkProgressPanel({
+          mode: "active",
+          text: msg,
+          pct: mapped,
+          indeterminate: opPct <= 0,
+          stepIdx: 1,
+        });
+      }
+    }
+  } else if (st.operation === "error" && st.op_message) {
+    androidOpStartMs = 0;
+    renderAndroidOpPanel({
+      mode: "err",
+      text: st.op_message,
+      pct: 100,
+      stepIdx: resolveAndroidStep(st.operation, opStage),
+      showBar: false,
+      showSteps: false,
+    });
+    if (logWrap) logWrap.open = true;
+  } else if (!androidActionBusy) {
+    androidOpStartMs = 0;
+    if (!st.image_cached && !st.image_bundled && st.wan_online === false) {
+      renderAndroidOpPanel({
+        mode: "warn",
+        text: "Нет интернета на WAN — подключите кабель интернета в порт WAN, чтобы скачать пользовательский образ Android, или верните встроенный образ redroid/redroid:11.0.0-latest.",
+        showBar: false,
+        showSteps: false,
+      });
+    } else if (!androidBannerHideTimer) {
+      renderAndroidOpPanel({ mode: "hidden" });
     }
   }
   $("route-enabled").checked = !!st.route_enabled;
@@ -631,8 +913,54 @@ function renderAndroid(st) {
       bRun.className = "btn sm primary";
       bRun.textContent = "Открыть";
       bRun.onclick = async () => {
-        try { await api("/api/android/app", { method: "POST", body: { action: "launch", package: pkg } }); toast("Запущено: " + pkg); setTimeout(refreshScreen, 800); }
-        catch (e) { toast(e.message, true); }
+        if (bRun.disabled) return;
+        const origTxt = bRun.textContent;
+        bRun.disabled = true;
+        bRun.textContent = "⏳ Запуск...";
+        androidActionBusy = true;
+        androidOpStartMs = Date.now();
+        renderAndroidOpPanel({
+          mode: "active",
+          text: `Запуск приложения ${pkg}...`,
+          pct: 25,
+          indeterminate: true,
+          stepIdx: 3,
+          showBar: true,
+          showSteps: true,
+        });
+        startAndroidLivePolling();
+        try {
+          await api("/api/android/app", { method: "POST", body: { action: "launch", package: pkg } });
+          toast("Запущено: " + pkg);
+          renderAndroidOpPanel({
+            mode: "ok",
+            text: `Приложение запущено: ${pkg}`,
+            pct: 100,
+            stepIdx: 3,
+            showBar: true,
+            showSteps: true,
+          });
+          androidBannerHideTimer = setTimeout(() => {
+            androidBannerHideTimer = null;
+            renderAndroidOpPanel({ mode: "hidden" });
+          }, 5000);
+          setTimeout(refreshScreen, 800);
+        } catch (e) {
+          toast(e.message, true);
+          renderAndroidOpPanel({
+            mode: "err",
+            text: `Не удалось запустить ${pkg}: ${e.message}`,
+            showBar: false,
+            showSteps: false,
+          });
+          if ($("and-log-wrap")) $("and-log-wrap").open = true;
+        } finally {
+          stopAndroidLivePolling();
+          androidActionBusy = false;
+          androidOpStartMs = 0;
+          bRun.disabled = false;
+          bRun.textContent = origTxt;
+        }
       };
       const bDel = document.createElement("button");
       bDel.className = "btn sm danger";
@@ -674,19 +1002,149 @@ function screenCoords(ev) {
   };
 }
 
-async function uploadAPK(file) {
+function updateApkFileHint(file) {
+  const hint = $("apk-file-hint");
+  if (!hint) return;
+  if (!file) {
+    hint.textContent = "";
+    hint.classList.add("hidden");
+    return;
+  }
+  hint.textContent = `Выбран файл: ${file.name} (${fmtBytes(file.size)})`;
+  hint.classList.remove("hidden");
+}
+
+function uploadAPK(file) {
   if (!file) { toast("Выбери .apk файл", true); return; }
+  if (!file.name.toLowerCase().endsWith(".apk")) { toast("Поддерживаются только файлы .apk", true); return; }
+  if (apkInstallCtx) { toast("Установка APK уже выполняется...", true); return; }
+
+  const btn = $("btn-apk-upload");
+  const inp = $("apk-file");
+  if (btn) {
+    if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ Установка...";
+  }
+  if (inp) inp.disabled = true;
+  if (apkHideTimer) { clearTimeout(apkHideTimer); apkHideTimer = null; }
+
+  apkInstallCtx = { fileName: file.name, phase: "upload", uploadPct: 0, startMs: Date.now() };
+  androidActionBusy = true;
+  androidOpStartMs = apkInstallCtx.startMs;
+
+  renderApkProgressPanel({
+    mode: "active",
+    text: `Передача ${file.name} на роутер...`,
+    pct: 0,
+    indeterminate: true,
+    stepIdx: 0,
+  });
+  startAndroidElapsedTicker();
+
   const fd = new FormData();
   fd.append("apk", file);
-  toast("Автозапуск Android (если выключен) и установка " + file.name + "...");
-  try {
-    const res = await api("/api/android/apk", { method: "POST", body: fd });
-    toast("Установлено: " + (res.output || "OK"));
-  } catch (e) {
-    toast(e.message, true);
-  } finally {
+
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/android/apk", true);
+  xhr.timeout = 320000;
+
+  xhr.upload.onprogress = (e) => {
+    if (!apkInstallCtx) return;
+    if (e.lengthComputable && e.total > 0) {
+      const upPct = Math.round((e.loaded / e.total) * 100);
+      apkInstallCtx.uploadPct = upPct;
+      const barPct = Math.max(1, Math.round(upPct * 0.25));
+      renderApkProgressPanel({
+        mode: "active",
+        text: `Передача ${file.name} на роутер: ${fmtBytes(e.loaded)} / ${fmtBytes(e.total)} (${upPct}%)`,
+        pct: barPct,
+        indeterminate: false,
+        stepIdx: 0,
+      });
+    }
+  };
+
+  xhr.upload.onload = () => {
+    if (!apkInstallCtx) return;
+    apkInstallCtx.phase = "backend";
+    renderApkProgressPanel({
+      mode: "active",
+      text: "Файл передан на роутер. Проверка/запуск Android и установка APK...",
+      pct: 28,
+      indeterminate: false,
+      stepIdx: 1,
+    });
+    startAndroidLivePolling();
+  };
+
+  const finishUpload = (ok, errMsg, installedPkg) => {
+    stopAndroidLivePolling();
+    androidActionBusy = false;
+    androidOpStartMs = 0;
+    apkInstallCtx = null;
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.origLabel || "Установить APK"; }
+    if (inp) inp.disabled = false;
+    if (ok) {
+      const label = installedPkg || file.name;
+      renderApkProgressPanel({
+        mode: "ok",
+        text: `Приложение установлено: ${label}`,
+        pct: 100,
+        stepIdx: 3,
+      });
+      if (inp) inp.value = "";
+      updateApkFileHint(null);
+      toast("Установлено: " + label);
+      apkHideTimer = setTimeout(() => {
+        apkHideTimer = null;
+        renderApkProgressPanel({ mode: "hidden" });
+      }, 10000);
+    } else {
+      renderApkProgressPanel({
+        mode: "err",
+        text: `Ошибка установки: ${errMsg || "неизвестная ошибка"}`,
+        pct: 100,
+        stepIdx: 2,
+      });
+      if ($("and-log-wrap")) $("and-log-wrap").open = true;
+      toast(errMsg || "Ошибка установки APK", true);
+    }
     loadAndroid();
-  }
+  };
+
+  xhr.onload = () => {
+    let data = null;
+    try { data = JSON.parse(xhr.responseText); } catch (_) {}
+    if (xhr.status === 401) {
+      stopAndroidLivePolling();
+      androidActionBusy = false;
+      apkInstallCtx = null;
+      if (btn) { btn.disabled = false; btn.textContent = btn.dataset.origLabel || "Установить APK"; }
+      if (inp) inp.disabled = false;
+      showLogin();
+      toast("Требуется авторизация", true);
+      return;
+    }
+    if (xhr.status >= 200 && xhr.status < 300) {
+      let pkg = "";
+      if (data && typeof data.output === "string") {
+        const m = data.output.match(/\{[\s\S]*\}/);
+        if (m) {
+          try { const inner = JSON.parse(m[0]); pkg = inner.package || ""; } catch (_) {}
+        }
+      }
+      finishUpload(true, "", pkg);
+    } else {
+      const msg = (data && data.error) || xhr.responseText || `HTTP ${xhr.status}`;
+      finishUpload(false, String(msg).trim(), "");
+    }
+  };
+
+  xhr.onerror = () => finishUpload(false, "Сетевой сбой при передаче APK на роутер", "");
+  xhr.ontimeout = () => finishUpload(false, "Истекло время ожидания установки APK", "");
+
+  xhr.send(fd);
 }
 
 /* ==================== VPN CLIENT (src.rar UI) ==================== */
@@ -2206,9 +2664,31 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
 
   // Android handlers
+  const andActionLabels = {
+    start: "Запуск Android и проверка Docker...",
+    stop: "Остановка контейнера Android...",
+    restart: "Перезапуск контейнера Android...",
+    "install-microg": "Подготовка Android и установка microG...",
+    reset: "Сброс данных Android (/data)...",
+  };
   const andAct = (action, confirmMsg) => async () => {
     if (confirmMsg && !confirm(confirmMsg)) return;
-    toast("Выполняется: " + action + "...");
+    if (androidActionBusy) return;
+    androidActionBusy = true;
+    androidOpStartMs = Date.now();
+    setAndroidButtonsBusy(true, action);
+    renderAndroidOpPanel({
+      mode: "active",
+      text: andActionLabels[action] || `Выполняется: ${action}...`,
+      pct: 5,
+      indeterminate: action === "stop" || action === "reset",
+      stepIdx: action === "install-microg" ? 0 : 0,
+      showBar: true,
+      showSteps: action !== "stop" && action !== "reset",
+    });
+    if (action !== "stop" && action !== "reset") startAndroidLivePolling();
+    else startAndroidElapsedTicker();
+
     const body = { action };
     if (action === "start" || action === "restart") {
       const imgVal = $("and-image") ? $("and-image").value.trim() : "";
@@ -2216,12 +2696,48 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     try {
       const st = await api("/api/android/action", { method: "POST", body });
+      stopAndroidLivePolling();
+      androidActionBusy = false;
+      setAndroidButtonsBusy(false);
       renderAndroid(st);
-      if (st.operation === "loading") toast("Подготовка встроенного образа Android (офлайн)...");
-      else if (st.operation === "pulling") toast("Скачивание образа Android запущено в фоне...");
-      else if (st.operation === "error" && st.op_message) toast(st.op_message, true);
-      else toast("Готово: " + action);
+      if (st.operation === "loading") {
+        toast("Подготовка встроенного образа Android (офлайн)...");
+      } else if (st.operation === "pulling") {
+        toast("Скачивание образа Android запущено в фоне...");
+      } else if (st.operation === "error" && st.op_message) {
+        toast(st.op_message, true);
+      } else if (st.operation === "idle") {
+        renderAndroidOpPanel({
+          mode: "ok",
+          text: action === "stop" ? "Контейнер Android остановлен" :
+                action === "reset" ? "Данные Android (/data) сброшены" :
+                action === "install-microg" ? "microG установлен" :
+                "Android готов к работе (ADB подключён)",
+          pct: 100,
+          stepIdx: 3,
+          showBar: true,
+          showSteps: action !== "stop" && action !== "reset",
+        });
+        androidBannerHideTimer = setTimeout(() => {
+          androidBannerHideTimer = null;
+          renderAndroidOpPanel({ mode: "hidden" });
+        }, 5000);
+        toast("Готово: " + action);
+      } else {
+        toast("Готово: " + action);
+      }
     } catch (e) {
+      stopAndroidLivePolling();
+      androidActionBusy = false;
+      androidOpStartMs = 0;
+      setAndroidButtonsBusy(false);
+      renderAndroidOpPanel({
+        mode: "err",
+        text: e.message || "Ошибка операции Android",
+        showBar: false,
+        showSteps: false,
+      });
+      if ($("and-log-wrap")) $("and-log-wrap").open = true;
       toast(e.message, true);
       loadAndroid();
     }
@@ -2236,11 +2752,20 @@ document.addEventListener("DOMContentLoaded", async () => {
     try { const st = await api("/api/android/route", { method: "POST", body: { enabled: $("route-enabled").checked, mode: $("route-mode").value, ips } }); renderAndroid(st); toast("Маршрутизация обновлена"); }
     catch (e) { toast(e.message, true); }
   };
+  const apkInputEl = $("apk-file");
+  if (apkInputEl) {
+    apkInputEl.onchange = () => updateApkFileHint(apkInputEl.files[0]);
+  }
   $("btn-apk-upload").onclick = () => uploadAPK($("apk-file").files[0]);
   const dz = $("apk-drop");
   dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("drag"); };
   dz.ondragleave = () => dz.classList.remove("drag");
-  dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("drag"); uploadAPK(e.dataTransfer.files[0]); };
+  dz.ondrop = (e) => {
+    e.preventDefault();
+    dz.classList.remove("drag");
+    const f = e.dataTransfer.files[0];
+    if (f) { updateApkFileHint(f); uploadAPK(f); }
+  };
   $("btn-screen-once").onclick = refreshScreen;
   $("screen-auto").onchange = (e) => {
     if (screenTimer) { clearInterval(screenTimer); screenTimer = null; }
