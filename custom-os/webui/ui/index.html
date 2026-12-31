@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>R28S-OS v1.6.0 — NanoPi R28S Router</title>
+  <title>R28S-OS v1.6.1 — NanoPi R28S Router</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <div id="login-view" class="login-wrap hidden">
     <form id="login-form" class="card login-card">
-      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v1.6.0</small></h1>
+      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v1.6.1</small></h1>
       <p class="muted" data-i18n="login_sub">Панель управления NanoPi R28S (RK3528A)</p>
       <label><span data-i18n="login_user">Логин</span> <input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
       <label><span data-i18n="login_pass">Пароль</span> <input type="password" id="login-pass" placeholder="r28s-admin" autocomplete="current-password" required /></label>
@@ -21,7 +21,7 @@
   <div id="app-view" class="app hidden">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v1.6.0</span></div>
+        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v1.6.1</span></div>
         <div class="brand-sub" id="sb-host">NanoPi R28S</div>
       </div>
       <nav class="nav">
@@ -94,6 +94,15 @@
               <div><span class="muted">Интерфейс VPN:</span> <strong id="and-tun">—</strong></div>
               <div><span class="muted">microG / Spoof:</span> <strong id="and-microg">—</strong></div>
             </div>
+            <label class="small muted" style="margin-top:8px">Образ Android (можно указать зеркало Docker Hub)
+              <input type="text" id="and-image" list="and-image-presets" placeholder="redroid/redroid:11.0.0-latest" />
+            </label>
+            <datalist id="and-image-presets">
+              <option value="redroid/redroid:11.0.0-latest"></option>
+              <option value="redroid/redroid:12.0.0_64only-latest"></option>
+              <option value="redroid/redroid:13.0.0_64only-latest"></option>
+            </datalist>
+            <div id="and-op-banner" class="small hidden" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--border)"></div>
             <div class="row wrap gap">
               <button class="btn primary" id="btn-and-start" data-i18n="start">Запустить</button>
               <button class="btn" id="btn-and-stop" data-i18n="stop">Остановить</button>
@@ -101,6 +110,10 @@
               <button class="btn accent" id="btn-and-microg">Установить microG</button>
               <button class="btn danger" id="btn-and-reset">Сбросить /data</button>
             </div>
+            <details id="and-log-wrap" style="margin-top:8px">
+              <summary class="small muted" style="cursor:pointer">Лог запуска и контейнера Android</summary>
+              <pre id="and-log" class="logbox" style="max-height:180px;margin-top:6px">—</pre>
+            </details>
             <div class="row wrap gap" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
               <span id="and-docker-hint" class="small muted">Docker: проверка...</span>
               <button type="button" class="btn sm" id="btn-and-docker-start">Запустить Docker</button>

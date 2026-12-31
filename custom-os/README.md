@@ -1,4 +1,4 @@
-# R28S-OS v1.6.0 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
+# R28S-OS v1.6.1 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
 
 Лёгкая собственная Linux-система на базе **Alpine Linux v3.23 (`aarch64`)**, облегчённого ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`**, единой веб-панели на **Go 1.25 (`r28s-webui`)**, нативного **Zapret (`nfqws v72.13`)** и песочницы **Android APK (`Redroid` + `microG`)**.
 
@@ -14,7 +14,7 @@
 - **Нативный Zapret (`nfqws v72.13`):** собирается под musl с fake-пакетами (`/usr/local/share/zapret/fake`), управляется из WebUI (запуск/остановка/перезапуск/логи), автозапуск `r28s-zapret` и таблица `nftables` (`queue num 200 bypass`).
 - **APK / Android VPN Sandbox (`Redroid` + `microG` + Docker):**
   - Docker на чистом **`cgroups v2`** (`cgroup_no_v1=all`, единый `containerd`, `firewall-backend: iptables`, `ip6tables: false`);
-  - запуск контейнера `redroid/redroid:11.0.0-latest` по требованию (в выключенном состоянии ест 0 МБ ОЗУ);
+  - запуск контейнера `redroid/redroid:11.0.0-latest` по требованию или автоматически при установке/запуске APK (в выключенном состоянии ест 0 МБ ОЗУ; `androidboot.use_memfd=true`, фоновая загрузка с проверкой WAN/диска, логами и полем зеркала Docker Hub);
   - установка **`microG` (GmsCore + FakeStore Companion)** в 1 клик;
   - загрузка `.apk` перетаскиванием в браузер, список установленных приложений (Открыть / Удалить);
   - лёгкий встроенный экран Android в браузере (клики, свайпы, ввод текста, кнопки Назад/Домой/Окна);
@@ -37,7 +37,7 @@
 5. `05-verify-image.sh` — 12 автоматических read-only проверок готового образа.
 
 ## Первый вход после прошивки
-1. Запишите `r28s-os-1.6.0-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
+1. Запишите `r28s-os-1.6.1-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
 2. Вставьте карту в NanoPi R28S (LAN-порт — `eth1`, WAN-порт — `eth0`). При первом запуске `r28s-firstboot` автоматически расширит раздел rootfs на всю карту.
 3. Откройте в браузере: `http://192.168.10.1`
    - Логин: `admin`

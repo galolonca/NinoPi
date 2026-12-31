@@ -168,6 +168,12 @@ fi
 if grep -q -- '---pretend-input-tty' "${MNT}/etc/init.d/r28s-firstboot" 2>/dev/null; then
     BAD_SCRIPTS="${BAD_SCRIPTS} pretend-input-tty-in-firstboot"
 fi
+if ! grep -q 'androidboot\.use_memfd=true' "${MNT}/usr/local/sbin/r28s-androidctl" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} missing-use-memfd-in-androidctl"
+fi
+if grep -q -- '-v /dev/binderfs:/dev/binderfs' "${MNT}/usr/local/sbin/r28s-androidctl" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} binderfs-mount-in-androidctl"
+fi
 [ -z "${BAD_SCRIPTS}" ] && ok "10/12 Overlay scripts LF-only, executable, and regression-free" || bad "10/12 Script issues:${BAD_SCRIPTS}"
 
 # 11. AIC8800D80 SDIO Wi-Fi 6 modules, modules.dep, firmware & /etc/modules autoload

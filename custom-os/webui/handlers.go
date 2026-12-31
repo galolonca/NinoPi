@@ -54,6 +54,10 @@ func isValidPackage(s string) bool {
 	return rePkgName.MatchString(s) && !strings.Contains(s, "..")
 }
 
+func isValidImageName(s string) bool {
+	return reImageName.MatchString(s) && !strings.HasPrefix(s, "-") && !strings.Contains(s, "..")
+}
+
 func runCmd(timeout time.Duration, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -603,17 +607,17 @@ func (s *Server) handleAndroidAction(w http.ResponseWriter, r *http.Request) {
 	args := []string{}
 	timeout := 120 * time.Second
 	switch req.Action {
-	case "start":
-		args = append(args, "start")
+	case "start", "restart":
+		args = append(args, req.Action)
 		if req.Image != "" {
-			if !reImageName.MatchString(req.Image) {
+			if !isValidImageName(req.Image) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректное имя образа"})
 				return
 			}
 			args = append(args, req.Image)
 		}
 		timeout = 5 * time.Minute
-	case "stop", "restart", "reset":
+	case "stop", "reset":
 		args = append(args, req.Action)
 	case "install-microg":
 		args = append(args, "install-microg")

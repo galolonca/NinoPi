@@ -13,8 +13,74 @@ ANDROID_IP="172.28.0.2"
 ADB_TARGET="127.0.0.1:5555"
 DATA_DIR="/var/lib/r28s/android-data"
 MICROG_DIR="/var/lib/r28s/microg"
+OP_STATE_FILE="/run/r28s-android-op.json"
+OP_PID_FILE="/run/r28s-android-op.pid"
+START_LOG="/var/log/r28s/android-start.log"
 
 mkdir -p "${DATA_DIR}" "${MICROG_DIR}" /var/lib/r28s/apks /var/log/r28s
+
+set_op_state() {
+    local op="$1" msg="${2:-}" tmp
+    tmp="$(mktemp /run/r28s-android-op.XXXXXX.json)"
+    jq -n --arg op "${op}" --arg msg "${msg}" '{operation: $op, message: $msg}' > "${tmp}"
+    mv -f "${tmp}" "${OP_STATE_FILE}"
+}
+
+op_worker_alive() {
+    if [ -f "${OP_PID_FILE}" ]; then
+        local pid
+        pid="$(cat "${OP_PID_FILE}" 2>/dev/null || true)"
+        case "${pid}" in
+            ''|*[!0-9]*) return 1 ;;
+        esac
+        kill -0 "${pid}" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
+stop_op_worker() {
+    if [ -f "${OP_PID_FILE}" ]; then
+        local pid
+        pid="$(cat "${OP_PID_FILE}" 2>/dev/null || true)"
+        case "${pid}" in
+            ''|*[!0-9]*) ;;
+            *)
+                if kill -0 "${pid}" 2>/dev/null; then
+                    kill "${pid}" 2>/dev/null || true
+                    sleep 1
+                    kill -9 "${pid}" 2>/dev/null || true
+                fi
+                ;;
+        esac
+        rm -f "${OP_PID_FILE}"
+    fi
+    set_op_state "idle" ""
+}
+
+wan_has_default_route() {
+    ip route show default 2>/dev/null | grep -q .
+}
+
+android_log_tail() {
+    local out=""
+    if [ -r "${START_LOG}" ]; then
+        out+="--- ${START_LOG} ---"$'\n'"$(tail -n 25 "${START_LOG}" 2>/dev/null || true)"$'\n'
+    fi
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker inspect "${CONTAINER}" >/dev/null 2>&1; then
+        out+="--- docker logs ${CONTAINER} ---"$'\n'"$(docker logs --tail 20 "${CONTAINER}" 2>&1 || true)"
+    fi
+    printf '%s' "${out}" | tail -c 4000
+}
+
+save_image_cfg() {
+    local img="$1" tmp
+    [ -n "${img}" ] || return 0
+    tmp="$(mktemp /tmp/r28s-cfg.XXXXXX.json)"
+    jq --arg img "${img}" '.android.image = $img' "${CFG}" > "${tmp}"
+    mv -f "${tmp}" /etc/r28s/config.json
+    chmod 0600 /etc/r28s/config.json
+    CFG="/etc/r28s/config.json"
+}
 
 ensure_binderfs() {
     mkdir -p /dev/binderfs
@@ -111,16 +177,32 @@ cmd_status() {
     local tun_if=""
     local apks_json="[]"
     local route_enabled route_mode route_ips_json
+    local wan_online="false"
+    local image_cached="false"
+    local operation="idle"
+    local op_message=""
+    local log_tail=""
 
     image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
     route_enabled="$(jq -r '.android.route_enabled // false' "${CFG}")"
     route_mode="$(jq -r '.android.route_mode // "all"' "${CFG}")"
     route_ips_json="$(jq -c '.android.route_ips // []' "${CFG}")"
 
+    wan_has_default_route && wan_online="true"
     mountpoint -q /sys/fs/cgroup 2>/dev/null && cgroups_mounted="true"
+    if [ -r "${OP_STATE_FILE}" ]; then
+        operation="$(jq -r '.operation // "idle"' "${OP_STATE_FILE}" 2>/dev/null || echo idle)"
+        op_message="$(jq -r '.message // ""' "${OP_STATE_FILE}" 2>/dev/null || echo "")"
+    fi
+    if { [ "${operation}" = "pulling" ] || [ "${operation}" = "starting" ]; } && ! op_worker_alive; then
+        operation="idle"
+        op_message=""
+    fi
+
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         docker_running="true"
         docker_version="$(docker info --format '{{.ServerVersion}}' 2>/dev/null || true)"
+        docker image inspect "${image}" >/dev/null 2>&1 && image_cached="true"
         container_state="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)"
         if [ "${container_state}" = "running" ]; then
             local raw_mem
@@ -163,12 +245,19 @@ cmd_status() {
         fi
     fi
 
+    log_tail="$(android_log_tail)"
+
     jq -n \
         --argjson docker_running "${docker_running}" \
         --argjson cgroups_mounted "${cgroups_mounted}" \
         --arg docker_version "${docker_version}" \
         --arg container_state "${container_state}" \
         --arg image "${image}" \
+        --argjson wan_online "${wan_online}" \
+        --argjson image_cached "${image_cached}" \
+        --arg operation "${operation}" \
+        --arg op_message "${op_message}" \
+        --arg log_tail "${log_tail}" \
         --argjson mem_used_mb "${mem_mb}" \
         --arg adb_state "${adb_state}" \
         --argjson boot_completed "${boot_completed}" \
@@ -186,6 +275,11 @@ cmd_status() {
             docker_version: $docker_version,
             container_state: $container_state,
             image: $image,
+            wan_online: $wan_online,
+            image_cached: $image_cached,
+            operation: $operation,
+            op_message: $op_message,
+            log_tail: $log_tail,
             mem_used_mb: $mem_used_mb,
             adb_state: $adb_state,
             boot_completed: $boot_completed,
@@ -200,9 +294,9 @@ cmd_status() {
         }'
 }
 
-cmd_start() {
-    local image mem_limit width height dpi swap_limit
-    image="${1:-$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")}"
+_create_and_boot_container() {
+    local image="$1"
+    local mem_limit width height dpi swap_limit
     mem_limit="$(jq -r '.android.mem_limit_mb // 720' "${CFG}")"
     width="$(jq -r '.android.width // 540' "${CFG}")"
     height="$(jq -r '.android.height // 960' "${CFG}")"
@@ -214,36 +308,80 @@ cmd_start() {
     ensure_network
 
     if docker inspect "${CONTAINER}" >/dev/null 2>&1; then
+        local cur_img cur_cmd cur_mounts recreate=0
+        cur_img="$(docker inspect -f '{{.Config.Image}}' "${CONTAINER}" 2>/dev/null || true)"
+        cur_cmd="$(docker inspect -f '{{json .Config.Cmd}}' "${CONTAINER}" 2>/dev/null || true)"
+        cur_mounts="$(docker inspect -f '{{json .Mounts}}' "${CONTAINER}" 2>/dev/null || true)"
+        if [ "${cur_img}" != "${image}" ]; then
+            recreate=1
+        fi
+        case "${cur_cmd}" in
+            *androidboot.use_memfd=true*) ;;
+            *) recreate=1 ;;
+        esac
+        case "${cur_mounts}" in
+            *"/dev/binderfs"*) recreate=1 ;;
+        esac
+        if [ "${recreate}" -eq 1 ]; then
+            echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Recreating stale container ${CONTAINER} (preserving ${DATA_DIR})..." >>"${START_LOG}"
+            docker rm -f "${CONTAINER}" >>"${START_LOG}" 2>&1 || true
+        fi
+    fi
+
+    if docker inspect "${CONTAINER}" >/dev/null 2>&1; then
         local st
         st="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}")"
         if [ "${st}" != "running" ]; then
-            docker start "${CONTAINER}" >/dev/null
+            echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting existing container ${CONTAINER}..." >>"${START_LOG}"
+            docker start "${CONTAINER}" >>"${START_LOG}" 2>&1 || {
+                set_op_state "error" "Не удалось запустить контейнер Android (см. лог ниже)"
+                return 1
+            }
         fi
     else
-        docker pull "${image}"
+        local swap_args=()
+        if [ -r /sys/fs/cgroup/memory.swap.max ]; then
+            swap_args+=( "--memory-swap=${swap_limit}m" )
+        fi
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Creating container ${CONTAINER} from ${image}..." >>"${START_LOG}"
         docker run -d \
             --name "${CONTAINER}" \
             --privileged \
             --restart unless-stopped \
             --memory="${mem_limit}m" \
-            --memory-swap="${swap_limit}m" \
+            "${swap_args[@]}" \
             --oom-score-adj=500 \
             --network "${NET_NAME}" \
             --ip "${ANDROID_IP}" \
             -v "${DATA_DIR}:/data" \
-            -v /dev/binderfs:/dev/binderfs \
             -p "127.0.0.1:5555:5555" \
             "${image}" \
             "androidboot.redroid_width=${width}" \
             "androidboot.redroid_height=${height}" \
             "androidboot.redroid_dpi=${dpi}" \
             "androidboot.redroid_fps=15" \
-            "androidboot.redroid_gpu_mode=guest" >/dev/null
+            "androidboot.redroid_gpu_mode=guest" \
+            "androidboot.use_memfd=true" \
+            "androidboot.redroid_net_ndns=2" \
+            "androidboot.redroid_net_dns1=1.1.1.1" \
+            "androidboot.redroid_net_dns2=8.8.8.8" >>"${START_LOG}" 2>&1 || {
+                set_op_state "error" "Не удалось создать контейнер Android (см. лог ниже)"
+                return 1
+            }
     fi
 
-    # Wait up to 90s for Android boot completion
-    local i bc
+    # Wait up to 90s for Android boot completion, aborting early if container crashes
+    local i bc cstate
     for i in $(seq 1 45); do
+        cstate="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)"
+        if [ "${cstate}" = "exited" ] || [ "${cstate}" = "dead" ] || [ "${cstate}" = "absent" ]; then
+            {
+                echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Container ${CONTAINER} stopped early (state=${cstate})."
+                docker logs --tail 30 "${CONTAINER}" 2>&1 || true
+            } >>"${START_LOG}"
+            set_op_state "error" "Контейнер Android завершился сразу после запуска (см. лог ниже)"
+            return 1
+        fi
         if adb_ready; then
             bc="$(adb -s "${ADB_TARGET}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             if [ "${bc}" = "1" ]; then
@@ -256,11 +394,117 @@ cmd_start() {
     if adb_ready; then
         debloat_android
         cmd_route_sync --quiet || true
+        set_op_state "idle" ""
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Android container ready (ADB connected)." >>"${START_LOG}"
+        return 0
     fi
+    set_op_state "error" "Контейнер запущен, но ADB не ответил за 90с (см. лог ниже)"
+    return 1
+}
+
+cmd_worker_start() {
+    local image="${1:-$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")}"
+    trap 'rm -f "${OP_PID_FILE}"' EXIT
+
+    set_op_state "pulling" "Скачивание образа ${image} (~600–800 МБ)..."
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Pulling ${image}..." >>"${START_LOG}"
+    if ! docker pull "${image}" >>"${START_LOG}" 2>&1; then
+        local tail_err msg
+        tail_err="$(tail -n 12 "${START_LOG}" 2>/dev/null || true)"
+        if printf '%s' "${tail_err}" | grep -qiE 'network is unreachable|registry-1\.docker\.io|timeout|no such host|i/o timeout'; then
+            msg="Не удалось скачать образ ${image}: нет доступа к Docker Hub. Проверьте кабель WAN/интернет, VPN или укажите зеркало Docker Hub в поле образа."
+        else
+            msg="Не удалось скачать образ ${image} (подробности в логе ниже)."
+        fi
+        set_op_state "error" "${msg}"
+        exit 1
+    fi
+
+    set_op_state "starting" "Образ загружен. Запуск контейнера Android и ожидание ADB..."
+    _create_and_boot_container "${image}" || exit 1
+}
+
+cmd_start() {
+    local image
+    if [ -n "${1:-}" ]; then
+        image="$1"
+        save_image_cfg "${image}"
+    else
+        image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
+    fi
+
+    ensure_docker
+    ensure_network
+
+    if ! docker image inspect "${image}" >/dev/null 2>&1; then
+        if ! wan_has_default_route; then
+            local msg="Нет выхода в интернет на WAN (нет маршрута по умолчанию). Подключите интернет-кабель в порт WAN, чтобы скачать образ Android (${image})."
+            set_op_state "error" "${msg}"
+            echo "${msg}" >&2
+            exit 1
+        fi
+        local avail_mb
+        avail_mb="$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+        case "${avail_mb}" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "${avail_mb}" -lt 1600 ]; then
+                    local smsg="Недостаточно свободного места для образа Android (${avail_mb} МБ свободно в /var/lib/docker, нужно минимум 1600 МБ)."
+                    set_op_state "error" "${smsg}"
+                    echo "${smsg}" >&2
+                    exit 1
+                fi
+                ;;
+        esac
+        if op_worker_alive; then
+            cmd_status
+            return 0
+        fi
+        set_op_state "pulling" "Скачивание образа ${image} (~600–800 МБ)..."
+        printf '[%s] Starting background download & boot for %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
+        start-stop-daemon --start --background --make-pidfile --pidfile "${OP_PID_FILE}" \
+            --exec /usr/local/sbin/r28s-androidctl -- _worker-start "${image}" </dev/null >/dev/null 2>&1
+        cmd_status
+        return 0
+    fi
+
+    set_op_state "starting" "Запуск контейнера Android..."
+    printf '[%s] Starting Android from cached image %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
+    _create_and_boot_container "${image}" || true
     cmd_status
 }
 
+ensure_android_ready() {
+    if adb_ready; then
+        return 0
+    fi
+    ensure_docker
+    ensure_network
+    local image
+    image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
+    if docker image inspect "${image}" >/dev/null 2>&1; then
+        set_op_state "starting" "Автозапуск контейнера Android..."
+        printf '[%s] Auto-starting Android container for APK operation...\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"${START_LOG}"
+        _create_and_boot_container "${image}" || true
+        if ! adb_ready; then
+            echo "Не удалось дождаться загрузки Android/ADB (см. лог вверху вкладки)" >&2
+            exit 1
+        fi
+        return 0
+    fi
+    if ! wan_has_default_route; then
+        local msg="Образ Android ещё не скачан, а на WAN нет интернета (нет маршрута по умолчанию). Подключите интернет-кабель в порт WAN и нажмите «Запустить»."
+        set_op_state "error" "${msg}"
+        echo "${msg}" >&2
+        exit 1
+    fi
+    cmd_start "${image}" >/dev/null 2>&1 || true
+    echo "Образ Android (${image}) скачивается впервые в фоне (~600–800 МБ). Дождитесь статуса «ADB: connected (готов)» вверху вкладки и нажмите «Установить APK» ещё раз." >&2
+    exit 1
+}
+
 cmd_stop() {
+    stop_op_worker
     if command -v docker >/dev/null 2>&1 && docker inspect "${CONTAINER}" >/dev/null 2>&1; then
         docker stop -t 10 "${CONTAINER}" >/dev/null 2>&1 || true
     fi
@@ -270,10 +514,11 @@ cmd_stop() {
 
 cmd_restart() {
     cmd_stop >/dev/null
-    cmd_start
+    cmd_start "$@"
 }
 
 cmd_reset() {
+    stop_op_worker
     if command -v docker >/dev/null 2>&1 && docker inspect "${CONTAINER}" >/dev/null 2>&1; then
         docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
     fi
@@ -326,7 +571,7 @@ cmd_install_microg() {
 cmd_install_apk() {
     local apk_path="${1:-}"
     [ -s "${apk_path}" ] || { echo "APK file not found: ${apk_path}" >&2; exit 1; }
-    adb_ready || { echo "Android container is not running" >&2; exit 1; }
+    ensure_android_ready
 
     local before after new_pkg
     before="$(adb -s "${ADB_TARGET}" shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort || true)"
@@ -351,7 +596,7 @@ cmd_uninstall_apk() {
 cmd_launch_apk() {
     local pkg="${1:-}"
     [[ "${pkg}" =~ ^[A-Za-z][A-Za-z0-9._]*$ ]] || { echo "Invalid package name" >&2; exit 1; }
-    adb_ready || { echo "Android container is not running" >&2; exit 1; }
+    ensure_android_ready
     adb -s "${ADB_TARGET}" shell monkey -p "${pkg}" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 }
 
@@ -485,8 +730,9 @@ shift || true
 case "${cmd}" in
     status)         cmd_status ;;
     start)          cmd_start "$@" ;;
+    _worker-start)  cmd_worker_start "$@" ;;
     stop)           cmd_stop ;;
-    restart)        cmd_restart ;;
+    restart)        cmd_restart "$@" ;;
     reset)          cmd_reset ;;
     install-microg) cmd_install_microg ;;
     install-apk)    cmd_install_apk "$@" ;;

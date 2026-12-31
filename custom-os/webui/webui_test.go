@@ -31,6 +31,16 @@ func TestValidationHelpers(t *testing.T) {
 	if !reMAC.MatchString("AA:BB:CC:DD:EE:FF") || reMAC.MatchString("ZZ:BB:CC:DD:EE:FF") {
 		t.Fatal("reMAC check failed")
 	}
+	for _, good := range []string{"redroid/redroid:11.0.0-latest", "redroid/redroid:12.0.0_64only-latest", "dockerhub.timeweb.cloud/redroid/redroid:11.0.0-latest"} {
+		if !isValidImageName(good) {
+			t.Fatalf("expected valid image name for %q", good)
+		}
+	}
+	for _, bad := range []string{"", "-bad", "foo..bar", "img;id"} {
+		if isValidImageName(bad) {
+			t.Fatalf("expected invalid image name for %q", bad)
+		}
+	}
 }
 
 func TestVPNURIAndSingBoxBuilder(t *testing.T) {

@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 let currentCfg = null;
 let lastSys = null;
 let screenTimer = null;
+let androidPollTimer = null;
 let dragStart = null;
 let selectedBoardPort = "wan";
 
@@ -547,6 +548,41 @@ function renderAndroid(st) {
   $("and-adb").textContent = st.adb_state + (st.boot_completed ? " (готов)" : "");
   $("and-tun").textContent = st.tun_if || "нет (VPN не активен)";
   $("and-microg").textContent = (st.microg_installed ? "установлен" : "нет") + " / " + (st.signature_spoofing || "—");
+  const imgInput = $("and-image");
+  if (imgInput && st.image && (!imgInput.value || document.activeElement !== imgInput)) {
+    imgInput.value = st.image;
+  }
+  const banner = $("and-op-banner");
+  const logWrap = $("and-log-wrap");
+  const logEl = $("and-log");
+  if (logEl) logEl.textContent = st.log_tail || "Логов пока нет";
+  if (androidPollTimer) { clearTimeout(androidPollTimer); androidPollTimer = null; }
+  if (banner) {
+    if (st.operation === "pulling" || st.operation === "starting") {
+      banner.classList.remove("hidden");
+      banner.style.borderColor = "#3b82f6";
+      banner.style.background = "rgba(59,130,246,.12)";
+      banner.style.color = "#93c5fd";
+      banner.textContent = st.op_message || (st.operation === "pulling" ? "Скачивание образа Android..." : "Запуск контейнера Android...");
+      androidPollTimer = setTimeout(loadAndroid, 3000);
+    } else if (st.operation === "error" && st.op_message) {
+      banner.classList.remove("hidden");
+      banner.style.borderColor = "#ef4444";
+      banner.style.background = "rgba(239,68,68,.12)";
+      banner.style.color = "#fca5a5";
+      banner.textContent = st.op_message;
+      if (logWrap) logWrap.open = true;
+    } else if (!st.image_cached && st.wan_online === false) {
+      banner.classList.remove("hidden");
+      banner.style.borderColor = "#f59e0b";
+      banner.style.background = "rgba(245,158,11,.12)";
+      banner.style.color = "#fcd34d";
+      banner.textContent = "Нет интернета на WAN — подключите кабель интернета в порт WAN, чтобы скачать образ Android при первом запуске.";
+    } else {
+      banner.classList.add("hidden");
+      banner.textContent = "";
+    }
+  }
   $("route-enabled").checked = !!st.route_enabled;
   $("route-mode").value = st.route_mode || "all";
   $("route-ips").value = (st.route_ips || []).join(", ");
@@ -615,12 +651,15 @@ async function uploadAPK(file) {
   if (!file) { toast("Выбери .apk файл", true); return; }
   const fd = new FormData();
   fd.append("apk", file);
-  toast("Установка " + file.name + "...");
+  toast("Автозапуск Android (если выключен) и установка " + file.name + "...");
   try {
     const res = await api("/api/android/apk", { method: "POST", body: fd });
     toast("Установлено: " + (res.output || "OK"));
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
     loadAndroid();
-  } catch (e) { toast(e.message, true); }
+  }
 }
 
 /* ==================== VPN CLIENT (src.rar UI) ==================== */
@@ -2046,8 +2085,21 @@ document.addEventListener("DOMContentLoaded", async () => {
   const andAct = (action, confirmMsg) => async () => {
     if (confirmMsg && !confirm(confirmMsg)) return;
     toast("Выполняется: " + action + "...");
-    try { const st = await api("/api/android/action", { method: "POST", body: { action } }); renderAndroid(st); toast("Готово: " + action); }
-    catch (e) { toast(e.message, true); }
+    const body = { action };
+    if (action === "start" || action === "restart") {
+      const imgVal = $("and-image") ? $("and-image").value.trim() : "";
+      if (imgVal) body.image = imgVal;
+    }
+    try {
+      const st = await api("/api/android/action", { method: "POST", body });
+      renderAndroid(st);
+      if (st.operation === "pulling") toast("Скачивание образа Android запущено в фоне...");
+      else if (st.operation === "error" && st.op_message) toast(st.op_message, true);
+      else toast("Готово: " + action);
+    } catch (e) {
+      toast(e.message, true);
+      loadAndroid();
+    }
   };
   $("btn-and-start").onclick = andAct("start");
   $("btn-and-stop").onclick = andAct("stop");
