@@ -16,6 +16,9 @@ let advSel = -1;
 let wifiMacList = [];
 let lastSec = null;
 let selIpbl = [];
+let selCustomIpbl = [];
+let editingProvId = null;
+let editingCustomIpblId = null;
 let selGeo = [];
 let selDnsbl = [];
 let selProviders = [];
@@ -153,14 +156,19 @@ function fmtUptime(s) {
 function showLogin() {
   $("login-view").classList.remove("hidden");
   $("app-view").classList.add("hidden");
+  if (window.R28SDesktop && window.R28SDesktop.hideAll) window.R28SDesktop.hideAll();
   if (screenTimer) { clearInterval(screenTimer); screenTimer = null; }
 }
 
 function showApp() {
   $("login-view").classList.add("hidden");
   $("app-view").classList.remove("hidden");
-  loadDash();
-  loadConfig();
+  if (window.R28SDesktop && window.R28SDesktop.initAfterLogin) {
+    window.R28SDesktop.initAfterLogin();
+  } else {
+    loadDash();
+    loadConfig();
+  }
 }
 
 function switchTab(tab) {
@@ -1429,16 +1437,114 @@ function renderProvidersTable(feeds) {
     b.onclick = () => {
       const p = selProviders[Number(b.dataset.pEdit)];
       if (!p) return;
+      const meta = IPFIRE_IDS_PROVIDERS.find((x) => x.id === p.id) || { name: p.id };
+      editingProvId = p.id;
       $("sec-prov-select").value = p.id;
       $("sec-prov-select").dispatchEvent(new Event("change"));
       $("sec-prov-code").value = p.subscription_code || "";
       $("sec-prov-en").checked = !!p.enabled;
       $("sec-prov-mon").checked = !!p.monitor_only;
       $("sec-prov-auto").checked = !!p.autoupdate;
+      const card = $("sec-prov-editor-card");
+      if (card) {
+        card.style.borderColor = "var(--primary)";
+        card.style.boxShadow = "0 0 0 2px rgba(79,140,255,.28)";
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      const badge = $("sec-prov-edit-badge");
+      if (badge) { badge.textContent = "Редактирование: " + meta.name; badge.classList.remove("hidden"); }
+      if ($("btn-sec-prov-add")) $("btn-sec-prov-add").textContent = "Сохранить изменения";
+      if ($("btn-sec-prov-cancel")) $("btn-sec-prov-cancel").classList.remove("hidden");
+      setTimeout(() => { if ($("sec-prov-code")) $("sec-prov-code").focus(); }, 180);
+      toast("Редактирование провайдера: " + meta.name);
     };
   });
   tb.querySelectorAll("[data-p-del]").forEach((b) => {
     b.onclick = () => { selProviders.splice(Number(b.dataset.pDel), 1); renderProvidersTable(lastSec && lastSec.feeds); };
+  });
+}
+
+function resetProviderEditor() {
+  editingProvId = null;
+  const card = $("sec-prov-editor-card");
+  if (card) { card.style.borderColor = ""; card.style.boxShadow = ""; }
+  const badge = $("sec-prov-edit-badge");
+  if (badge) badge.classList.add("hidden");
+  if ($("btn-sec-prov-add")) $("btn-sec-prov-add").textContent = "Добавить / Обновить провайдера";
+  if ($("btn-sec-prov-cancel")) $("btn-sec-prov-cancel").classList.add("hidden");
+  if ($("sec-prov-code")) $("sec-prov-code").value = "";
+}
+
+function resetCustomIpblEditor() {
+  editingCustomIpblId = null;
+  const card = $("sec-cipbl-card");
+  if (card) { card.style.borderColor = ""; card.style.boxShadow = ""; }
+  const badge = $("sec-cipbl-edit-badge");
+  if (badge) badge.classList.add("hidden");
+  if ($("sec-cipbl-name")) $("sec-cipbl-name").value = "";
+  if ($("sec-cipbl-url")) $("sec-cipbl-url").value = "";
+  if ($("sec-cipbl-cat")) $("sec-cipbl-cat").value = "";
+  if ($("sec-cipbl-desc")) $("sec-cipbl-desc").value = "";
+  if ($("sec-cipbl-en")) $("sec-cipbl-en").checked = true;
+  if ($("btn-sec-cipbl-save")) $("btn-sec-cipbl-save").textContent = "Добавить список";
+  if ($("btn-sec-cipbl-cancel")) $("btn-sec-cipbl-cancel").classList.add("hidden");
+}
+
+function renderCustomIpblTable(feeds) {
+  const tb = $("tbl-sec-custom-ipbl");
+  if (!tb) return;
+  const counts = (feeds && feeds.ipblocklist && feeds.ipblocklist.counts) || {};
+  if (!selCustomIpbl.length) {
+    tb.innerHTML = `<tr><td colspan="5" class="muted">Пользовательские списки не добавлены — добавьте URL ниже</td></tr>`;
+    return;
+  }
+  tb.innerHTML = selCustomIpbl.map((c, idx) => {
+    const cnt = counts["CUSTOM:" + c.id] != null ? counts["CUSTOM:" + c.id] : "—";
+    return `<tr>
+      <td><input type="checkbox" data-cipbl-en="${idx}" ${c.enabled ? "checked" : ""} /></td>
+      <td><strong>${esc(c.name)}</strong><div class="muted small"><code>${esc(c.url)}</code>${c.description ? " • " + esc(c.description) : ""}</div></td>
+      <td><span class="cat-pill">${esc(c.category || "custom")}</span></td>
+      <td>${esc(cnt)}</td>
+      <td><div class="row gap" style="margin-top:0">
+        <button type="button" class="btn sm" data-cipbl-edit="${idx}">Ред.</button>
+        <button type="button" class="btn sm danger" data-cipbl-del="${idx}">×</button>
+      </div></td>
+    </tr>`;
+  }).join("");
+  tb.querySelectorAll("[data-cipbl-en]").forEach((el) => {
+    el.onchange = () => { selCustomIpbl[Number(el.dataset.cipblEn)].enabled = el.checked; };
+  });
+  tb.querySelectorAll("[data-cipbl-edit]").forEach((b) => {
+    b.onclick = () => {
+      const c = selCustomIpbl[Number(b.dataset.cipblEdit)];
+      if (!c) return;
+      editingCustomIpblId = c.id;
+      $("sec-cipbl-name").value = c.name || "";
+      $("sec-cipbl-url").value = c.url || "";
+      $("sec-cipbl-cat").value = c.category || "custom";
+      $("sec-cipbl-desc").value = c.description || "";
+      $("sec-cipbl-en").checked = !!c.enabled;
+      const card = $("sec-cipbl-card");
+      if (card) {
+        card.style.borderColor = "var(--primary)";
+        card.style.boxShadow = "0 0 0 2px rgba(79,140,255,.28)";
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      const badge = $("sec-cipbl-edit-badge");
+      if (badge) { badge.textContent = "Редактирование: " + c.name; badge.classList.remove("hidden"); }
+      if ($("btn-sec-cipbl-save")) $("btn-sec-cipbl-save").textContent = "Сохранить изменения";
+      if ($("btn-sec-cipbl-cancel")) $("btn-sec-cipbl-cancel").classList.remove("hidden");
+      $("sec-cipbl-name").focus();
+      toast("Редактирование списка: " + c.name);
+    };
+  });
+  tb.querySelectorAll("[data-cipbl-del]").forEach((b) => {
+    b.onclick = () => {
+      const idx = Number(b.dataset.cipblDel);
+      if (selCustomIpbl[idx] && selCustomIpbl[idx].id === editingCustomIpblId) resetCustomIpblEditor();
+      selCustomIpbl.splice(idx, 1);
+      renderCustomIpblTable(lastSec && lastSec.feeds);
+    };
   });
 }
 
@@ -1532,6 +1638,7 @@ function collectSecurityForm() {
     strict_rp_filter: $("sec-rpf").checked,
     ipblocklist_enabled: $("sec-ipbl-en").checked,
     ipblocklists: selIpbl,
+    custom_ipblocklists: selCustomIpbl,
     geoblock_enabled: $("sec-geo-en").checked,
     geoblock_mode: $("sec-geo-mode").value,
     geoblock_outbound: $("sec-geo-out").checked,
@@ -1550,6 +1657,7 @@ function renderSecurity(d) {
   const sc = d.config || {};
   const feeds = d.feeds || {};
   selIpbl = Array.isArray(sc.ipblocklists) ? [...sc.ipblocklists] : [];
+  selCustomIpbl = Array.isArray(sc.custom_ipblocklists) ? sc.custom_ipblocklists.map((c) => ({ ...c })) : [];
   selGeo = Array.isArray(sc.geoblock_countries) ? [...sc.geoblock_countries] : [];
   selDnsbl = Array.isArray(sc.dnsbl_categories) ? [...sc.dnsbl_categories] : [];
   selProviders = Array.isArray(sc.ids_providers) ? sc.ids_providers.map((p) => ({ ...p })) : [];
@@ -1649,6 +1757,10 @@ function renderSecurity(d) {
 
   renderProvidersTable(feeds);
   renderIpblTable(feeds);
+  renderCustomIpblTable(feeds);
+  if ($("sec-ipbl-manual") && document.activeElement !== $("sec-ipbl-manual")) {
+    $("sec-ipbl-manual").value = (Array.isArray(d.blacklist) ? d.blacklist : []).join("\n");
+  }
   renderDnsblTable(feeds);
   renderGeoGrid();
 
@@ -2343,10 +2455,50 @@ document.addEventListener("DOMContentLoaded", async () => {
     const idx = selProviders.findIndex((p) => p.id === id);
     if (idx >= 0) selProviders[idx] = entry;
     else selProviders.push(entry);
-    $("sec-prov-code").value = "";
+    resetProviderEditor();
     renderProvidersTable(lastSec && lastSec.feeds);
-    toast(`Провайдер ${id} добавлен в список — нажмите «Сохранить и обновить провайдеров»`);
+    toast(`Провайдер ${id} сохранён в списке — нажмите «Сохранить и обновить провайдеров»`);
   };
+  if ($("btn-sec-prov-cancel")) $("btn-sec-prov-cancel").onclick = resetProviderEditor;
+  if ($("btn-sec-cipbl-cancel")) $("btn-sec-cipbl-cancel").onclick = resetCustomIpblEditor;
+  if ($("btn-sec-cipbl-save")) {
+    $("btn-sec-cipbl-save").onclick = () => {
+      const name = $("sec-cipbl-name").value.trim();
+      const url = $("sec-cipbl-url").value.trim();
+      if (!name) { toast("Укажите название списка", true); return; }
+      if (!/^https?:\/\/\S+$/.test(url)) { toast("URL должен начинаться с http:// или https://", true); return; }
+      const entry = {
+        id: editingCustomIpblId || "",
+        name,
+        url,
+        category: $("sec-cipbl-cat").value.trim() || "custom",
+        description: $("sec-cipbl-desc").value.trim(),
+        enabled: $("sec-cipbl-en").checked,
+      };
+      if (editingCustomIpblId) {
+        const idx = selCustomIpbl.findIndex((x) => x.id === editingCustomIpblId);
+        if (idx >= 0) selCustomIpbl[idx] = entry;
+        else selCustomIpbl.push(entry);
+      } else {
+        entry.id = "list-" + Date.now().toString(36);
+        selCustomIpbl.push(entry);
+      }
+      resetCustomIpblEditor();
+      renderCustomIpblTable(lastSec && lastSec.feeds);
+      toast(`Список «${name}» сохранён — нажмите «Сохранить и обновить списки»`);
+    };
+  }
+  if ($("btn-sec-ipbl-manual-save")) {
+    $("btn-sec-ipbl-manual-save").onclick = async () => {
+      const payload = collectSecurityForm();
+      payload.blacklist = $("sec-ipbl-manual").value.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
+      try {
+        const r = await api("/api/security/config", { method: "POST", body: payload });
+        renderSecurity(r);
+        toast(r.warning ? "Сохранено с предупреждением: " + r.warning : "Ручной список IP применён");
+      } catch (e) { toast(e.message, true); }
+    };
+  }
 
   // Docker daemon controls (System & Android APK tabs)
   if ($("btn-dk-refresh")) $("btn-dk-refresh").onclick = loadDocker;

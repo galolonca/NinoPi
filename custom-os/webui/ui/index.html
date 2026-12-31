@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>R28S-OS v1.6.1 — NanoPi R28S Router</title>
+  <title>R28S-OS v2.0.0 — NanoPi R28S Router</title>
   <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="desktop.css" />
 </head>
 <body>
   <div id="login-view" class="login-wrap hidden">
     <form id="login-form" class="card login-card">
-      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v1.6.1</small></h1>
+      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v2.0.0</small></h1>
       <p class="muted" data-i18n="login_sub">Панель управления NanoPi R28S (RK3528A)</p>
       <label><span data-i18n="login_user">Логин</span> <input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
       <label><span data-i18n="login_pass">Пароль</span> <input type="password" id="login-pass" placeholder="r28s-admin" autocomplete="current-password" required /></label>
@@ -21,7 +22,7 @@
   <div id="app-view" class="app hidden">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v1.6.1</span></div>
+        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v2.0.0</span></div>
         <div class="brand-sub" id="sb-host">NanoPi R28S</div>
       </div>
       <nav class="nav">
@@ -33,6 +34,7 @@
         <button class="nav-btn" data-tab="diag" data-i18n="nav_diag">Утилиты и Диагностика</button>
         <button class="nav-btn" data-tab="sys" data-i18n="nav_sys">Система</button>
       </nav>
+      <button id="btn-to-desktop" class="btn ghost full" type="button" style="margin-bottom:6px">🖥 Рабочий стол</button>
       <button id="btn-logout" class="btn ghost full" data-i18n="logout">Выйти</button>
     </aside>
 
@@ -1075,8 +1077,8 @@
             <div class="row wrap between gap" style="margin:0 0 10px 0;padding:8px 10px;border:1px solid var(--border);border-radius:8px">
               <div class="row wrap gap" style="margin-top:0">
                 <span class="small muted"><strong>Мониторить зоны:</strong></span>
-                <label class="switch" style="margin:0"><input type="checkbox" id="sec-zone-wan" /><span>WAN (RED)</span></label>
-                <label class="switch" style="margin:0"><input type="checkbox" id="sec-zone-lan" /><span>LAN (GREEN)</span></label>
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-zone-wan" /><span>WAN</span></label>
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-zone-lan" /><span>LAN</span></label>
                 <label class="switch" style="margin:0"><input type="checkbox" id="sec-zone-vpn" /><span>VPN (WG/AWG/TUN)</span></label>
               </div>
               <label class="row gap" style="margin:0">
@@ -1098,8 +1100,11 @@
             </div>
           </div>
 
-          <div class="card">
-            <h3>Добавить или изменить провайдера (как в IPFire ids.cgi)</h3>
+          <div class="card" id="sec-prov-editor-card">
+            <div class="row between wrap" style="margin:0 0 10px 0;gap:8px">
+              <h3 style="margin:0">Добавить или изменить провайдера (как в IPFire ids.cgi)</h3>
+              <span id="sec-prov-edit-badge" class="badge ok hidden"></span>
+            </div>
             <div class="grid-2" style="gap:10px;margin-bottom:8px">
               <label>Провайдер правил
                 <select id="sec-prov-select"></select>
@@ -1115,7 +1120,10 @@
                 <label class="switch" style="margin:0"><input type="checkbox" id="sec-prov-mon" /><span>Только мониторинг (IDS, без блокировки)</span></label>
                 <label class="switch" style="margin:0"><input type="checkbox" id="sec-prov-auto" checked /><span>Автообновление</span></label>
               </div>
-              <button type="button" class="btn primary" id="btn-sec-prov-add">Добавить / Обновить провайдера</button>
+              <div class="row gap" style="margin-top:0">
+                <button type="button" class="btn hidden" id="btn-sec-prov-cancel">Отмена</button>
+                <button type="button" class="btn primary" id="btn-sec-prov-add">Добавить / Обновить провайдера</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1140,6 +1148,44 @@
                 <tbody id="tbl-sec-ipbl"></tbody>
               </table>
             </div>
+          </div>
+
+          <div class="card" id="sec-cipbl-card" style="margin-top:14px">
+            <div class="row between wrap" style="gap:8px;margin-bottom:10px">
+              <h3 style="margin:0">Пользовательские IP-блоклисты (URL)</h3>
+              <span id="sec-cipbl-edit-badge" class="badge ok hidden"></span>
+            </div>
+            <div class="tbl-scroll" style="margin-bottom:12px">
+              <table class="tbl compact">
+                <thead><tr><th style="width:36px"></th><th>Источник / URL</th><th>Категория</th><th>Загружено</th><th>Действия</th></tr></thead>
+                <tbody id="tbl-sec-custom-ipbl"></tbody>
+              </table>
+            </div>
+            <div id="sec-cipbl-form">
+              <div class="grid-2" style="gap:8px;margin-bottom:8px">
+                <label>Название <input id="sec-cipbl-name" placeholder="Мой список IP" /></label>
+                <label>URL (http:// или https://) <input id="sec-cipbl-url" placeholder="https://example.com/blocklist.txt" /></label>
+              </div>
+              <div class="grid-2" style="gap:8px;margin-bottom:8px">
+                <label>Категория <input id="sec-cipbl-cat" placeholder="custom" /></label>
+                <label>Описание <input id="sec-cipbl-desc" placeholder="Необязательно" /></label>
+              </div>
+              <div class="row wrap between gap" style="margin-top:0">
+                <label class="switch" style="margin:0"><input type="checkbox" id="sec-cipbl-en" checked /><span>Включён</span></label>
+                <div class="row gap" style="margin-top:0">
+                  <button type="button" class="btn hidden" id="btn-sec-cipbl-cancel">Отмена</button>
+                  <button type="button" class="btn primary" id="btn-sec-cipbl-save">Добавить список</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:14px">
+            <h3>Ручной список IP / подсетей (CIDR)</h3>
+            <label class="small muted">По одному IPv4-адресу или подсети CIDR на строку (синхронизируется с чёрным списком фаервола):
+              <textarea id="sec-ipbl-manual" rows="5" placeholder="203.0.113.5&#10;198.51.100.0/24"></textarea>
+            </label>
+            <button type="button" class="btn primary" id="btn-sec-ipbl-manual-save">Применить ручной список IP</button>
           </div>
         </div>
 
@@ -1282,6 +1328,14 @@
       <section id="tab-sys" class="tab">
         <div class="tab-head"><h2 data-i18n="sys_title">Система и Безопасность</h2></div>
         <div class="card" style="margin-bottom:14px">
+          <h3>Оболочка и мастер настройки</h3>
+          <div class="row wrap gap" style="margin-top:0">
+            <button type="button" class="btn primary" id="sys-mode-desktop">🖥 Переключиться на Рабочий стол</button>
+            <button type="button" class="btn" id="sys-open-wizard">✨ Запустить мастер настройки</button>
+          </div>
+          <p class="muted small" style="margin:8px 0 0">Переключение между классической панелью роутера и полноценным рабочим столом (окна, проводник, терминал, диспетчер задач) доступно в любой момент.</p>
+        </div>
+        <div class="card" style="margin-bottom:14px">
           <h3 data-i18n="sys_lang_title">Язык интерфейса / Language</h3>
           <div class="row wrap gap" style="margin-top:0">
             <label class="grow" style="margin:0"><span data-i18n="sys_lang_label">Выбрать язык панели</span>
@@ -1342,7 +1396,128 @@
       </section>
     </main>
   </div>
+  <!-- CLASSIC DESKTOP OS SHELL -->
+  <div id="desktop-view" class="desktop-view wp-aurora ico-md hidden">
+    <div class="desk-stage">
+      <div id="desk-icons" class="desk-icons"></div>
+      <div id="desk-windows" class="desk-windows"></div>
+    </div>
+    <div id="desk-start-menu" class="desk-start-menu hidden">
+      <div class="sm-head">
+        <input type="text" id="sm-search" placeholder="Поиск приложений..." style="width:100%" />
+      </div>
+      <div id="sm-grid" class="sm-grid"></div>
+      <div class="sm-foot">
+        <button type="button" class="btn sm" id="sm-to-classic">📋 Панель роутера</button>
+        <div class="row gap" style="margin:0">
+          <button type="button" class="btn sm" id="sm-reboot" title="Перезагрузить">↻</button>
+          <button type="button" class="btn sm danger" id="sm-poweroff" title="Выключить">⏻</button>
+          <button type="button" class="btn sm" id="sm-logout">Выйти</button>
+        </div>
+      </div>
+    </div>
+    <div class="desk-taskbar">
+      <button type="button" class="desk-start-btn" id="desk-start-btn">❖ Пуск</button>
+      <div id="desk-tasks" class="desk-tasks"></div>
+      <div class="desk-tray">
+        <button type="button" class="tray-chip" id="tray-cpu">CPU —%</button>
+        <button type="button" class="tray-chip" id="tray-ram">RAM —%</button>
+        <button type="button" class="tray-chip" id="tray-vpn">VPN</button>
+        <button type="button" class="tray-chip" id="tray-shell" title="Переключиться на классическую панель">📋 Панель</button>
+        <div class="tray-clock" id="desk-clock">—</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FIRST-RUN SETUP WIZARD -->
+  <div id="setup-wizard-modal" class="wizard-overlay hidden">
+    <div class="wizard-card">
+      <div class="wiz-head">
+        <h2>Добро пожаловать в R28S-OS v2.0.0</h2>
+        <div class="muted small">Мастер первоначальной настройки (можно пропустить и открыть позже)</div>
+        <div class="wiz-steps">
+          <span class="wiz-step-dot active" data-step="1">1. Язык и оболочка</span>
+          <span class="wiz-step-dot" data-step="2">2. Сеть и Wi-Fi</span>
+          <span class="wiz-step-dot" data-step="3">3. Безопасность</span>
+          <span class="wiz-step-dot" data-step="4">4. Готово</span>
+        </div>
+      </div>
+      <div class="wiz-body">
+        <div class="wiz-pane active" data-step="1">
+          <label>Язык интерфейса / Language
+            <select id="wiz-lang"></select>
+          </label>
+          <div class="small muted" style="margin:10px 0 4px">Выберите вид оболочки (переключить можно в любой момент):</div>
+          <div class="shell-grid">
+            <button type="button" class="shell-choice selected" data-shell="desktop">
+              <div class="shell-preview desktop"></div>
+              <strong>🖥 Рабочий стол</strong>
+              <span class="muted small">Окна, ярлыки, меню «Пуск», проводник, веб-терминал и диспетчер задач.</span>
+            </button>
+            <button type="button" class="shell-choice" data-shell="classic">
+              <div class="shell-preview classic"></div>
+              <strong>📋 Классическая панель</strong>
+              <span class="muted small">Привычное боковое меню с вкладками роутера (минимальная нагрузка).</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="wiz-pane" data-step="2">
+          <div class="grid-2" style="gap:10px">
+            <label>Имя хоста <input id="wiz-hostname" value="r28s-router" /></label>
+            <label>Часовой пояс <select id="wiz-tz"></select></label>
+          </div>
+          <div class="grid-2" style="gap:10px">
+            <label>Режим WAN
+              <select id="wiz-wan-mode">
+                <option value="dhcp">DHCP (автоматически)</option>
+                <option value="static">Статический IP</option>
+                <option value="pppoe">PPPoE</option>
+              </select>
+            </label>
+            <label>IP-адрес роутера (LAN) <input id="wiz-lan-ip" value="192.168.10.1" /></label>
+          </div>
+          <div style="border-top:1px solid var(--border);margin-top:8px;padding-top:10px">
+            <label class="switch"><input type="checkbox" id="wiz-wifi-en" checked /><span>Включить Wi-Fi точку доступа</span></label>
+            <div class="grid-3" style="gap:8px;margin-top:6px">
+              <label>SSID <input id="wiz-wifi-ssid" value="R28S-Router" maxlength="32" /></label>
+              <label>Новый пароль (оставьте пустым чтобы не менять) <input type="password" id="wiz-wifi-pass" placeholder="мин. 8 символов" /></label>
+              <label>Диапазон
+                <select id="wiz-wifi-band">
+                  <option value="2.4g">2.4 ГГц</option>
+                  <option value="5g">5 ГГц</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="wiz-pane" data-step="3">
+          <label>Новый пароль веб-панели (по умолчанию <code>r28s-admin</code>, оставьте пустым чтобы не менять)
+            <input type="password" id="wiz-new-pass" placeholder="минимум 6 символов" />
+          </label>
+          <label class="switch"><input type="checkbox" id="wiz-ids" checked /><span>Включить защиту от вторжений и DDoS (IPS)</span></label>
+          <label class="switch"><input type="checkbox" id="wiz-adblock" /><span>Включить базовый DNS AdBlock для всей сети</span></label>
+        </div>
+
+        <div class="wiz-pane" data-step="4">
+          <h3 style="margin-top:0">Проверьте настройки перед запуском</h3>
+          <div id="wiz-summary"></div>
+        </div>
+      </div>
+      <div class="wiz-foot">
+        <button type="button" class="btn ghost" id="wiz-skip">Пропустить</button>
+        <div class="row gap" style="margin:0">
+          <button type="button" class="btn hidden" id="wiz-prev">← Назад</button>
+          <button type="button" class="btn primary" id="wiz-next">Далее →</button>
+          <button type="button" class="btn accent hidden" id="wiz-finish">Применить и начать</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="i18n.js"></script>
   <script src="app.js"></script>
+  <script src="desktop.js"></script>
 </body>
 </html>

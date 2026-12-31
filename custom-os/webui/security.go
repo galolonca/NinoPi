@@ -24,6 +24,7 @@ var (
 	reIPv4Token  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	reCountryCC  = regexp.MustCompile(`^[A-Z]{2}$`)
 	reSubCode    = regexp.MustCompile(`^[A-Za-z0-9._-]{0,128}$`)
+	reCustomBLID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,48}$`)
 
 	validIPFireProviders = map[string]bool{
 		"emerging":                 true,
@@ -81,35 +82,45 @@ type IDSProvider struct {
 	SubscriptionCode string `json:"subscription_code"`
 }
 
+type CustomIPBlocklist struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Category    string `json:"category"`
+	Description string `json:"description"`
+	Enabled     bool   `json:"enabled"`
+}
+
 type SecurityConfig struct {
-	IDSEnabled         bool          `json:"ids_enabled"`
-	IDSMode            string        `json:"ids_mode"`
-	IDSUpdateInterval  string        `json:"ids_update_interval"`
-	IDSMonitoredZones  []string      `json:"ids_monitored_zones"`
-	IDSProviders       []IDSProvider `json:"ids_providers"`
-	FWInputAction      string        `json:"fw_input_action"`
-	FWForwardAction    string   `json:"fw_forward_action"`
-	FWOutgoingMode     string   `json:"fw_outgoing_mode"`
-	SynFloodProtect    bool     `json:"syn_flood_protect"`
-	SynRateLimit       int      `json:"syn_rate_limit"`
-	PortscanProtect    bool     `json:"portscan_protect"`
-	InvalidDrop        bool     `json:"invalid_drop"`
-	DropNewNotSyn      bool     `json:"drop_new_not_syn"`
-	DropSambaWAN       bool     `json:"drop_samba_wan"`
-	ICMPStealthWAN     bool     `json:"icmp_stealth_wan"`
-	ICMPRateLimit      int      `json:"icmp_rate_limit"`
-	BruteforceProtect  bool     `json:"bruteforce_protect"`
-	SSHRateLimit       int      `json:"ssh_rate_limit"`
-	WebUIMaxAttempts   int      `json:"webui_max_attempts"`
-	BanDurationMin     int      `json:"ban_duration_min"`
-	WANSSHAllow        bool     `json:"wan_ssh_allow"`
-	WANWebUIRFC1918    bool     `json:"wan_webui_rfc1918"`
-	LogBlocked         bool     `json:"log_blocked"`
-	LogDropInput       bool     `json:"log_drop_input"`
-	LogDropHostile     bool     `json:"log_drop_hostile"`
-	StrictRPFilter     bool     `json:"strict_rp_filter"`
-	IPBlocklistEnabled bool     `json:"ipblocklist_enabled"`
-	IPBlocklists       []string `json:"ipblocklists"`
+	IDSEnabled         bool                `json:"ids_enabled"`
+	IDSMode            string              `json:"ids_mode"`
+	IDSUpdateInterval  string              `json:"ids_update_interval"`
+	IDSMonitoredZones  []string            `json:"ids_monitored_zones"`
+	IDSProviders       []IDSProvider       `json:"ids_providers"`
+	FWInputAction      string              `json:"fw_input_action"`
+	FWForwardAction    string              `json:"fw_forward_action"`
+	FWOutgoingMode     string              `json:"fw_outgoing_mode"`
+	SynFloodProtect    bool                `json:"syn_flood_protect"`
+	SynRateLimit       int                 `json:"syn_rate_limit"`
+	PortscanProtect    bool                `json:"portscan_protect"`
+	InvalidDrop        bool                `json:"invalid_drop"`
+	DropNewNotSyn      bool                `json:"drop_new_not_syn"`
+	DropSambaWAN       bool                `json:"drop_samba_wan"`
+	ICMPStealthWAN     bool                `json:"icmp_stealth_wan"`
+	ICMPRateLimit      int                 `json:"icmp_rate_limit"`
+	BruteforceProtect  bool                `json:"bruteforce_protect"`
+	SSHRateLimit       int                 `json:"ssh_rate_limit"`
+	WebUIMaxAttempts   int                 `json:"webui_max_attempts"`
+	BanDurationMin     int                 `json:"ban_duration_min"`
+	WANSSHAllow        bool                `json:"wan_ssh_allow"`
+	WANWebUIRFC1918    bool                `json:"wan_webui_rfc1918"`
+	LogBlocked         bool                `json:"log_blocked"`
+	LogDropInput       bool                `json:"log_drop_input"`
+	LogDropHostile     bool                `json:"log_drop_hostile"`
+	StrictRPFilter     bool                `json:"strict_rp_filter"`
+	IPBlocklistEnabled bool                `json:"ipblocklist_enabled"`
+	IPBlocklists       []string            `json:"ipblocklists"`
+	CustomIPBlocklists []CustomIPBlocklist `json:"custom_ipblocklists"`
 	GeoblockEnabled    bool     `json:"geoblock_enabled"`
 	GeoblockMode       string   `json:"geoblock_mode"`
 	GeoblockOutbound   bool     `json:"geoblock_outbound"`
@@ -154,6 +165,7 @@ func defaultSecurityConfig() SecurityConfig {
 		StrictRPFilter:     true,
 		IPBlocklistEnabled: false,
 		IPBlocklists:       []string{"SPAMHAUS_DROP", "FEODO_RECOMMENDED", "DSHIELD"},
+		CustomIPBlocklists: []CustomIPBlocklist{},
 		GeoblockEnabled:    false,
 		GeoblockMode:       "block",
 		GeoblockOutbound:   false,
@@ -292,6 +304,9 @@ func (s *Server) getSecurityConfig() SecurityConfig {
 	}
 	if sc.IPBlocklists == nil {
 		sc.IPBlocklists = []string{}
+	}
+	if sc.CustomIPBlocklists == nil {
+		sc.CustomIPBlocklists = []CustomIPBlocklist{}
 	}
 	if sc.GeoblockCountries == nil {
 		sc.GeoblockCountries = []string{}
@@ -496,6 +511,14 @@ func (s *Server) buildSecurityStatus() map[string]any {
 		}
 	}
 
+	hasCustomIPBL := false
+	for _, cb := range sc.CustomIPBlocklists {
+		if cb.Enabled {
+			hasCustomIPBL = true
+			break
+		}
+	}
+
 	audit := map[string]bool{
 		"default_webui_pass": defPass,
 		"root_empty_pass":    rootEmpty,
@@ -506,7 +529,7 @@ func (s *Server) buildSecurityStatus() map[string]any {
 		"bruteforce_active":  sc.BruteforceProtect,
 		"wifi_strong_sec":    !wifiEn || (wifiSec != "open"),
 		"adblock_active":     adblockEn,
-		"ipbl_active":        sc.IPBlocklistEnabled && len(sc.IPBlocklists) > 0,
+		"ipbl_active":        sc.IPBlocklistEnabled && (len(sc.IPBlocklists) > 0 || hasCustomIPBL),
 		"geoblock_active":    sc.GeoblockEnabled && len(sc.GeoblockCountries) > 0,
 		"dnsbl_active":       sc.DNSBLEnabled && len(sc.DNSBLCategories) > 0,
 		"dns_rebind_active":  sc.DNSRebindProtect,
@@ -732,6 +755,13 @@ func (s *Server) handleSecurityConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sc.IPBlocklists = cleanBL
+
+	cleanCustomBL, err := sanitizeCustomIPBlocklists(sc.CustomIPBlocklists)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	sc.CustomIPBlocklists = cleanCustomBL
 
 	cleanCC := make([]string, 0, len(sc.GeoblockCountries))
 	seenCC := map[string]bool{}

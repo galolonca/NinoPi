@@ -1,6 +1,16 @@
 {
   "hostname": "r28s-router",
   "language": "ru",
+  "setup_completed": false,
+  "ui_mode": "desktop",
+  "timezone": "Europe/Moscow",
+  "desktop": {
+    "wallpaper": "aurora",
+    "accent": "#4f8cff",
+    "icon_size": "md",
+    "custom_wallpaper": "",
+    "icons_pos": {}
+  },
   "wan_if": "eth0",
   "wan_mode": "dhcp",
   "wan_ip": "",
@@ -67,6 +77,7 @@
     "strict_rp_filter": true,
     "ipblocklist_enabled": false,
     "ipblocklists": ["SPAMHAUS_DROP", "FEODO_RECOMMENDED", "DSHIELD"],
+    "custom_ipblocklists": [],
     "geoblock_enabled": false,
     "geoblock_mode": "block",
     "geoblock_outbound": false,

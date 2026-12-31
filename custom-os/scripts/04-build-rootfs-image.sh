@@ -261,6 +261,21 @@ cp -af "${COS_DIR}/overlay/." "${MNT}/"
 chmod 0755 "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*
 cp -f "${K_ART}/oot-modules.txt" "${MNT}/etc/r28s/oot-modules.txt"
 
+# Create Desktop OS folders & welcome note
+mkdir -p "${MNT}/root/Desktop" "${MNT}/mnt/usb"
+cat > "${MNT}/root/Desktop/Добро_пожаловать.txt" <<'WELCOMEEOF'
+Добро пожаловать в R28S-OS v2.0.0 (NanoPi R28S)!
+
+Это папка вашего рабочего стола: /root/Desktop
+Сюда можно сохранять файлы, папки и ярлыки (.r28s.json).
+
+Подключённые USB-накопители можно монтировать из «Проводника»
+в каталог /mnt/usb/<раздел>.
+
+Переключение между «Рабочим столом» и «Классической панелью»
+доступно в меню «Пуск», в трее и на странице «Система».
+WELCOMEEOF
+
 # Build tiny self-contained BusyBox initramfs (boots by LABEL, then PARTUUID, then mmcblk fallback)
 log "Building self-contained BusyBox initramfs (/boot/initrd.img + /boot/uInit) ..."
 [ -x "${MNT}/bin/busybox.static" ] || die "Missing ${MNT}/bin/busybox.static from busybox-static package"

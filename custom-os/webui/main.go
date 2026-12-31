@@ -46,6 +46,7 @@ type Server struct {
 	mu       sync.Mutex
 	auth     AuthStore
 	lg       *loginGuard
+	termMgr  *termManager
 	mux      *http.ServeMux
 }
 
@@ -173,8 +174,11 @@ func newServer(cfgPath, authPath string) (*Server, error) {
 		authPath: authPath,
 		auth:     a,
 		lg:       newLoginGuard(),
+		termMgr:  newTermManager(),
 		mux:      http.NewServeMux(),
 	}
+	_ = os.MkdirAll("/root/Desktop", 0755)
+	_ = os.MkdirAll("/mnt/usb", 0755)
 	s.registerRoutes()
 	return s, nil
 }
@@ -240,6 +244,39 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/diag", s.requireAuth(s.handleDiag))
 	s.mux.HandleFunc("GET /api/backup", s.requireAuth(s.handleBackupExport))
 	s.mux.HandleFunc("POST /api/backup", s.requireAuth(s.handleBackupRestore))
+
+	// Desktop OS & First-Run Setup Wizard
+	s.mux.HandleFunc("GET /api/ui/prefs", s.requireAuth(s.handleUIPrefsGet))
+	s.mux.HandleFunc("POST /api/ui/prefs", s.requireAuth(s.handleUIPrefsPost))
+	s.mux.HandleFunc("POST /api/setup/complete", s.requireAuth(s.handleSetupComplete))
+	s.mux.HandleFunc("GET /api/desktop/wallpaper", s.requireAuth(s.handleWallpaperGet))
+	s.mux.HandleFunc("POST /api/desktop/wallpaper", s.requireAuth(s.handleWallpaperUpload))
+
+	// File Manager & USB automount
+	s.mux.HandleFunc("GET /api/fs/list", s.requireAuth(s.handleFSList))
+	s.mux.HandleFunc("GET /api/fs/read", s.requireAuth(s.handleFSRead))
+	s.mux.HandleFunc("GET /api/fs/download", s.requireAuth(s.handleFSDownload))
+	s.mux.HandleFunc("POST /api/fs/write", s.requireAuth(s.handleFSWrite))
+	s.mux.HandleFunc("POST /api/fs/mkdir", s.requireAuth(s.handleFSMkdir))
+	s.mux.HandleFunc("POST /api/fs/rename", s.requireAuth(s.handleFSRename))
+	s.mux.HandleFunc("POST /api/fs/copy", s.requireAuth(s.handleFSCopy))
+	s.mux.HandleFunc("POST /api/fs/delete", s.requireAuth(s.handleFSDelete))
+	s.mux.HandleFunc("POST /api/fs/upload", s.requireAuth(s.handleFSUpload))
+	s.mux.HandleFunc("POST /api/fs/shortcut", s.requireAuth(s.handleFSShortcut))
+	s.mux.HandleFunc("GET /api/fs/usb", s.requireAuth(s.handleFSUSBList))
+	s.mux.HandleFunc("POST /api/fs/usb", s.requireAuth(s.handleFSUSBAction))
+
+	// Task Manager & OpenRC Services
+	s.mux.HandleFunc("GET /api/tasks", s.requireAuth(s.handleTasksList))
+	s.mux.HandleFunc("POST /api/tasks/kill", s.requireAuth(s.handleTasksKill))
+	s.mux.HandleFunc("POST /api/tasks/service", s.requireAuth(s.handleTasksService))
+
+	// Web Terminal (PTY over SSE)
+	s.mux.HandleFunc("POST /api/term/open", s.requireAuth(s.handleTermOpen))
+	s.mux.HandleFunc("GET /api/term/stream", s.requireAuth(s.handleTermStream))
+	s.mux.HandleFunc("POST /api/term/input", s.requireAuth(s.handleTermInput))
+	s.mux.HandleFunc("POST /api/term/resize", s.requireAuth(s.handleTermResize))
+	s.mux.HandleFunc("POST /api/term/close", s.requireAuth(s.handleTermClose))
 
 	// Embedded SPA static files
 	uiFS, err := fs.Sub(embeddedUI, "ui")
