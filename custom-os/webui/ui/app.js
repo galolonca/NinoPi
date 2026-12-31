@@ -128,6 +128,258 @@ function toast(msg, isErr = false) {
   el._t = setTimeout(() => el.classList.add("hidden"), 4500);
 }
 
+/* ==================== GLOBAL LOADER & UNIVERSAL PROGRESS ENGINE ==================== */
+let globalReqCount = 0;
+let globalShowTimer = null;
+let globalHideTimer = null;
+
+function globalLoaderBegin() {
+  globalReqCount++;
+  if (globalHideTimer) { clearTimeout(globalHideTimer); globalHideTimer = null; }
+  if (globalReqCount === 1 && !globalShowTimer) {
+    globalShowTimer = setTimeout(() => {
+      globalShowTimer = null;
+      if (globalReqCount <= 0) return;
+      const bar = $("global-loader");
+      const fill = $("global-loader-fill");
+      if (bar && fill) {
+        fill.style.width = "";
+        bar.classList.add("active", "indet");
+      }
+    }, 120);
+  }
+}
+
+function globalLoaderEnd() {
+  globalReqCount = Math.max(0, globalReqCount - 1);
+  if (globalReqCount > 0) return;
+  if (globalShowTimer) { clearTimeout(globalShowTimer); globalShowTimer = null; }
+  const bar = $("global-loader");
+  const fill = $("global-loader-fill");
+  if (!bar || !fill) return;
+  if (!bar.classList.contains("active")) return;
+  bar.classList.remove("indet");
+  fill.style.width = "100%";
+  if (globalHideTimer) clearTimeout(globalHideTimer);
+  globalHideTimer = setTimeout(() => {
+    globalHideTimer = null;
+    bar.classList.remove("active");
+    fill.style.width = "0%";
+  }, 260);
+}
+
+const r28sProgSlots = new Map();
+
+function resolveProgEl(target) {
+  if (!target) return null;
+  return typeof target === "string" ? $(target) : target;
+}
+
+function renderProgSlot(el, opts) {
+  if (!el) return;
+  const mode = opts.mode || "active";
+  const isCompact = el.classList.contains("compact");
+  el.className = "op-panel" + (isCompact ? " compact" : "") + ` is-${mode}`;
+  const spinHtml = mode === "active" ? `<span class="op-spinner"></span>` : "";
+  const iconChar = mode === "ok" ? "✅" : (mode === "err" ? "❌" : (mode === "warn" ? "⚠️" : ""));
+  const iconHtml = iconChar ? `<span>${iconChar}</span>` : "";
+  const metaParts = [];
+  if (typeof opts.pct === "number" && !opts.indeterminate && opts.pct > 0 && mode !== "err") {
+    metaParts.push(`${Math.round(opts.pct)}%`);
+  }
+  if (mode === "active" && opts.elapsedMs > 0) {
+    metaParts.push(fmtElapsedSec(opts.elapsedMs));
+  }
+  if (opts.metaExtra) metaParts.push(opts.metaExtra);
+  const showBar = mode === "active" || mode === "ok";
+  const fillCls = "op-bar-fill" + (opts.indeterminate && mode === "active" ? " indeterminate" : "");
+  const fillStyle = (!opts.indeterminate || mode !== "active")
+    ? ` style="width:${Math.max(0, Math.min(100, Number(opts.pct || 0)))}%"`
+    : "";
+  el.innerHTML =
+    `<div class="op-head">` +
+      `<div class="op-head-left">${spinHtml}${iconHtml}<span class="op-text">${esc(opts.text || "")}</span></div>` +
+      `<span class="op-meta">${esc(metaParts.join(" • "))}</span>` +
+    `</div>` +
+    (showBar ? `<div class="op-bar"><div class="${fillCls}"${fillStyle}></div></div>` : "");
+}
+
+function restoreProgBtn(slot) {
+  if (slot && slot.btn) {
+    slot.btn.disabled = false;
+    if (slot.origBtnText != null) slot.btn.textContent = slot.origBtnText;
+    slot.btn = null;
+    slot.origBtnText = null;
+  }
+}
+
+function clearProgTimers(slot) {
+  if (!slot) return;
+  if (slot.timer) { clearInterval(slot.timer); slot.timer = null; }
+  if (slot.hideTimer) { clearTimeout(slot.hideTimer); slot.hideTimer = null; }
+}
+
+const R28SProgress = {
+  start(target, label, opts = {}) {
+    const el = resolveProgEl(target);
+    if (!el) return;
+    let slot = r28sProgSlots.get(el);
+    if (slot) { clearProgTimers(slot); restoreProgBtn(slot); }
+    slot = {
+      timer: null,
+      hideTimer: null,
+      startMs: Date.now(),
+      pct: typeof opts.pct === "number" ? opts.pct : (opts.manual ? 0 : 8),
+      label: label || "Выполняется...",
+      indeterminate: !!opts.indeterminate,
+      manual: !!opts.manual,
+      btn: opts.btn || null,
+      origBtnText: null,
+      metaExtra: opts.metaExtra || "",
+    };
+    if (slot.btn) {
+      slot.origBtnText = slot.btn.textContent;
+      slot.btn.disabled = true;
+      slot.btn.textContent = opts.btnText || ("⏳ " + slot.origBtnText);
+    }
+    r28sProgSlots.set(el, slot);
+    renderProgSlot(el, {
+      mode: "active",
+      text: slot.label,
+      pct: slot.pct,
+      indeterminate: slot.indeterminate,
+      elapsedMs: 0,
+      metaExtra: slot.metaExtra,
+    });
+    const tickMs = (slot.manual || slot.indeterminate) ? 1000 : 600;
+    slot.timer = setInterval(() => {
+      if (!slot.manual && !slot.indeterminate) {
+        slot.pct = Math.min(92, slot.pct + Math.max(1, (92 - slot.pct) * 0.12));
+      }
+      renderProgSlot(el, {
+        mode: "active",
+        text: slot.label,
+        pct: slot.pct,
+        indeterminate: slot.indeterminate,
+        elapsedMs: Date.now() - slot.startMs,
+        metaExtra: slot.metaExtra,
+      });
+    }, tickMs);
+  },
+  update(target, patch = {}) {
+    const el = resolveProgEl(target);
+    if (!el) return;
+    let slot = r28sProgSlots.get(el);
+    if (!slot) {
+      this.start(el, patch.text || "Выполняется...", { manual: typeof patch.pct === "number", pct: patch.pct });
+      slot = r28sProgSlots.get(el);
+    }
+    if (patch.text != null) slot.label = patch.text;
+    if (typeof patch.pct === "number") slot.pct = Math.max(0, Math.min(100, patch.pct));
+    if (typeof patch.indeterminate === "boolean") slot.indeterminate = patch.indeterminate;
+    if (typeof patch.manual === "boolean") slot.manual = patch.manual;
+    if (patch.metaExtra != null) slot.metaExtra = patch.metaExtra;
+    renderProgSlot(el, {
+      mode: "active",
+      text: slot.label,
+      pct: slot.pct,
+      indeterminate: slot.indeterminate,
+      elapsedMs: Date.now() - slot.startMs,
+      metaExtra: slot.metaExtra,
+    });
+  },
+  done(target, text, autoHideMs = 5000) {
+    const el = resolveProgEl(target);
+    if (!el) return;
+    const slot = r28sProgSlots.get(el);
+    if (slot) { clearProgTimers(slot); restoreProgBtn(slot); }
+    renderProgSlot(el, { mode: "ok", text: text || "Готово", pct: 100 });
+    if (autoHideMs > 0) {
+      const next = slot || {};
+      next.hideTimer = setTimeout(() => {
+        el.classList.add("hidden");
+        next.hideTimer = null;
+      }, autoHideMs);
+      r28sProgSlots.set(el, next);
+    }
+  },
+  error(target, text) {
+    const el = resolveProgEl(target);
+    if (!el) return;
+    const slot = r28sProgSlots.get(el);
+    if (slot) { clearProgTimers(slot); restoreProgBtn(slot); }
+    renderProgSlot(el, { mode: "err", text: text || "Ошибка операции", pct: 100 });
+  },
+  hide(target) {
+    const el = resolveProgEl(target);
+    if (!el) return;
+    const slot = r28sProgSlots.get(el);
+    if (slot) { clearProgTimers(slot); restoreProgBtn(slot); }
+    el.classList.add("hidden");
+  },
+  async run(target, label, fn, opts = {}) {
+    this.start(target, label, opts);
+    const ctrl = {
+      update: (patch) => this.update(target, patch),
+    };
+    try {
+      const res = await fn(ctrl);
+      const okMsg = typeof opts.okText === "function" ? opts.okText(res) : (opts.okText || "Готово");
+      this.done(target, okMsg, opts.autoHideMs != null ? opts.autoHideMs : 5000);
+      return res;
+    } catch (e) {
+      this.error(target, (e && e.message) || "Ошибка");
+      if (!opts.swallow) throw e;
+      return undefined;
+    }
+  },
+};
+window.R28SProgress = R28SProgress;
+
+function uploadWithProgress(url, formData, opts = {}) {
+  return new Promise((resolve, reject) => {
+    globalLoaderBegin();
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url, true);
+    xhr.timeout = opts.timeout || 180000;
+    let settled = false;
+    const finish = (ok, val) => {
+      if (settled) return;
+      settled = true;
+      globalLoaderEnd();
+      if (ok) resolve(val);
+      else reject(val);
+    };
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0 && typeof opts.onUploadProgress === "function") {
+        opts.onUploadProgress(e.loaded, e.total, Math.round((e.loaded / e.total) * 100));
+      }
+    };
+    xhr.upload.onload = () => {
+      if (typeof opts.onUploadDone === "function") opts.onUploadDone();
+    };
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (_) {}
+      if (xhr.status === 401) {
+        showLogin();
+        finish(false, new Error("Требуется авторизация"));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        finish(true, data != null ? data : xhr.responseText);
+      } else {
+        const msg = (data && data.error) || xhr.responseText || `HTTP ${xhr.status}`;
+        finish(false, new Error(String(msg).trim()));
+      }
+    };
+    xhr.onerror = () => finish(false, new Error("Сетевой сбой при передаче файла"));
+    xhr.ontimeout = () => finish(false, new Error("Истекло время ожидания загрузки"));
+    xhr.send(formData);
+  });
+}
+window.uploadWithProgress = uploadWithProgress;
+
 async function api(url, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
   const fetchOpts = Object.assign({}, opts, { headers });
@@ -135,17 +387,22 @@ async function api(url, opts = {}) {
     headers["Content-Type"] = "application/json";
     if (typeof fetchOpts.body !== "string") fetchOpts.body = JSON.stringify(fetchOpts.body);
   }
-  const res = await fetch(url, fetchOpts);
-  if (res.status === 401 && url !== "/api/login" && url !== "/api/me" && url !== "/api/language") {
-    showLogin();
-    throw new Error("Требуется авторизация");
+  globalLoaderBegin();
+  try {
+    const res = await fetch(url, fetchOpts);
+    if (res.status === 401 && url !== "/api/login" && url !== "/api/me" && url !== "/api/language") {
+      showLogin();
+      throw new Error("Требуется авторизация");
+    }
+    const ct = res.headers.get("content-type") || "";
+    const data = ct.includes("application/json") ? await res.json() : await res.text();
+    if (!res.ok) {
+      throw new Error((data && data.error) || String(data) || "Ошибка запроса");
+    }
+    return data;
+  } finally {
+    globalLoaderEnd();
   }
-  const ct = res.headers.get("content-type") || "";
-  const data = ct.includes("application/json") ? await res.json() : await res.text();
-  if (!res.ok) {
-    throw new Error((data && data.error) || String(data) || "Ошибка запроса");
-  }
-  return data;
 }
 
 function fmtBytes(b) {
@@ -156,6 +413,7 @@ function fmtBytes(b) {
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
   return v.toFixed(i ? 1 : 0) + " " + u[i];
 }
+window.fmtBytes = fmtBytes;
 
 function fmtUptime(s) {
   s = Number(s || 0);
@@ -1325,7 +1583,12 @@ function renderManualProfiles(st) {
     bConn.textContent = active ? "Откл." : "Подкл.";
     bConn.onclick = async () => {
       try {
-        await api("/api/vpnclient/manual", { method: "POST", body: { action: active ? "disconnect" : "connect", id: p.id } });
+        await R28SProgress.run(
+          "vpn-op-prog",
+          active ? `Отключение ${p.name}...` : `Подключение к ${p.name}...`,
+          () => api("/api/vpnclient/manual", { method: "POST", body: { action: active ? "disconnect" : "connect", id: p.id } }),
+          { btn: bConn, okText: active ? "Отключено" : `Подключено: ${p.name}` }
+        );
         toast(active ? "Отключено" : "Подключено: " + p.name);
         loadVPNClient();
       } catch (e) { toast(e.message, true); }
@@ -1336,7 +1599,12 @@ function renderManualProfiles(st) {
     bPing.textContent = "Ping";
     bPing.onclick = async () => {
       try {
-        const r = await api("/api/vpnclient/manual", { method: "POST", body: { action: "ping", id: p.id } });
+        const r = await R28SProgress.run(
+          "vpn-op-prog",
+          `Проверка задержки ${p.name}...`,
+          () => api("/api/vpnclient/manual", { method: "POST", body: { action: "ping", id: p.id } }),
+          { btn: bPing, okText: (res) => res.ping_ok ? `${p.name}: ${res.ping_ms} мс` : `${p.name}: недоступен` }
+        );
         toast(r.ping_ok ? `Ping ${p.name}: ${r.ping_ms} мс` : `Ping ${p.name}: недоступен`, !r.ping_ok);
         loadVPNClient();
       } catch (e) { toast(e.message, true); }
@@ -1426,7 +1694,12 @@ function renderSubscriptions(st) {
     bConn.textContent = active ? "Откл." : "Подкл.";
     bConn.onclick = async () => {
       try {
-        await api("/api/vpnclient/sub", { method: "POST", body: { action: active ? "disconnect" : "connect-node", sub_id: sub.id, node_id: n.id } });
+        await R28SProgress.run(
+          "vpn-op-prog",
+          active ? `Отключение ${n.name}...` : `Подключение к ${n.name}...`,
+          () => api("/api/vpnclient/sub", { method: "POST", body: { action: active ? "disconnect" : "connect-node", sub_id: sub.id, node_id: n.id } }),
+          { btn: bConn, okText: active ? "Отключено" : `Подключено: ${n.name}` }
+        );
         toast(active ? "Отключено" : "Подключено: " + n.name);
         loadVPNClient();
       } catch (e) { toast(e.message, true); }
@@ -1436,7 +1709,12 @@ function renderSubscriptions(st) {
     bPing.textContent = "Ping";
     bPing.onclick = async () => {
       try {
-        const r = await api("/api/vpnclient/sub", { method: "POST", body: { action: "ping-node", sub_id: sub.id, node_id: n.id } });
+        const r = await R28SProgress.run(
+          "vpn-op-prog",
+          `Проверка задержки ${n.name}...`,
+          () => api("/api/vpnclient/sub", { method: "POST", body: { action: "ping-node", sub_id: sub.id, node_id: n.id } }),
+          { btn: bPing, okText: (res) => res.ping_ok ? `${n.name}: ${res.ping_ms} мс` : `${n.name}: недоступен` }
+        );
         toast(r.ping_ok ? `${r.ping_ms} мс` : "недоступен", !r.ping_ok);
         loadVPNClient();
       } catch (e) { toast(e.message, true); }
@@ -1780,7 +2058,12 @@ async function runWiFiScan() {
   const sTbl = $("tbl-wifi-scan");
   if (sTbl) sTbl.innerHTML = `<tr><td colspan="4" class="muted">Сканирование ${esc(iface)}...</td></tr>`;
   try {
-    const r = await api("/api/wifi/scan", { method: "POST", body: { iface } });
+    const r = await R28SProgress.run(
+      "wifi-scan-prog",
+      `Сканирование Wi-Fi эфира (${iface})...`,
+      () => api("/api/wifi/scan", { method: "POST", body: { iface } }),
+      { btn: $("btn-wifi-scan"), okText: (res) => `Найдено сетей: ${Array.isArray(res.networks) ? res.networks.length : 0}` }
+    );
     const rec = $("wifi-rec-ch");
     if (rec) {
       rec.innerHTML = `<span class="chip click ok" data-pick-ch="2.4g:${esc(r.recommended_24g || 6)}">Свободный 2.4G: кан. ${esc(r.recommended_24g || 6)}</span>` +
@@ -1840,9 +2123,16 @@ async function loadDocker() {
 }
 
 async function runDockerAction(action, label) {
-  toast(`Docker: ${label}...`);
+  const hasDkProg = !!$("dk-op-prog") && $("tab-sys") && $("tab-sys").classList.contains("active");
   try {
-    const d = await api("/api/docker/action", { method: "POST", body: { action } });
+    const d = hasDkProg
+      ? await R28SProgress.run(
+          "dk-op-prog",
+          `Docker: ${label}...`,
+          () => api("/api/docker/action", { method: "POST", body: { action } }),
+          { okText: `Docker: ${label} — OK` }
+        )
+      : await api("/api/docker/action", { method: "POST", body: { action } });
     renderDocker(d);
     toast(`Docker: ${label} — OK`);
     if ($("tab-android") && $("tab-android").classList.contains("active")) loadAndroid();
@@ -2409,15 +2699,27 @@ document.addEventListener("DOMContentLoaded", async () => {
     const b = $("vpn-bar-extip");
     b.textContent = "...";
     try {
-      const r = await api("/api/vpnclient/extip", { method: "POST" });
+      const r = await R28SProgress.run(
+        "vpn-op-prog",
+        "Проверка внешнего IP...",
+        () => api("/api/vpnclient/extip", { method: "POST" }),
+        { btn: $("btn-vpn-extip"), okText: (res) => res.ip ? `Внешний IP: ${res.ip}${res.country_code ? " (" + res.country_code + ")" : ""}` : "IP недоступен" }
+      );
       b.textContent = r.ip ? `${r.ip}${r.country_code ? " (" + r.country_code + ")" : ""} • ${r.via || ""}` : "недоступно";
       b.className = "badge " + (r.ip ? "ok" : "");
     } catch (e) { b.textContent = "ошибка"; toast(e.message, true); }
   };
   $("btn-vpn-bar-disc").onclick = async () => {
-    await api("/api/vpnclient/manual", { method: "POST", body: { action: "disconnect" } });
-    toast("Отключено");
-    loadVPNClient();
+    try {
+      await R28SProgress.run(
+        "vpn-op-prog",
+        "Отключение VPN...",
+        () => api("/api/vpnclient/manual", { method: "POST", body: { action: "disconnect" } }),
+        { btn: $("btn-vpn-bar-disc"), okText: "VPN отключён" }
+      );
+      toast("Отключено");
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
   };
 
   // Manual VPN profiles (supports batch multiline import)
@@ -2431,17 +2733,25 @@ document.addEventListener("DOMContentLoaded", async () => {
     } catch (e) { toast(e.message, true); }
   };
   $("btn-vc-man-pingall").onclick = async () => {
-    toast("Пинг всех профилей...");
     try {
-      const r = await api("/api/vpnclient/manual", { method: "POST", body: { action: "ping-all" } });
+      const r = await R28SProgress.run(
+        "vpn-op-prog",
+        "Пинг всех VPN-профилей...",
+        () => api("/api/vpnclient/manual", { method: "POST", body: { action: "ping-all" } }),
+        { btn: $("btn-vc-man-pingall"), okText: (res) => `Доступно профилей: ${res.online} / ${res.total}` }
+      );
       toast(`Доступно: ${r.online} / ${r.total}`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
   };
   $("btn-vc-man-auto").onclick = async () => {
-    toast("Подключение в режиме авто-выбора (Failover)...");
     try {
-      const r = await api("/api/vpnclient/manual", { method: "POST", body: { action: "connect-auto" } });
+      const r = await R28SProgress.run(
+        "vpn-op-prog",
+        "Подключение в режиме авто-выбора (Failover)...",
+        () => api("/api/vpnclient/manual", { method: "POST", body: { action: "connect-auto" } }),
+        { btn: $("btn-vc-man-auto"), okText: (res) => `Failover активен (узлов: ${res.nodes})` }
+      );
       toast(`Failover активен (узлов: ${r.nodes})`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
@@ -2451,9 +2761,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Subscriptions
   $("btn-vc-sub-add").onclick = async () => {
-    toast("Загрузка подписки...");
     try {
-      await api("/api/vpnclient/sub", { method: "POST", body: { action: "add", name: $("vc-sub-name").value, url: $("vc-sub-url").value } });
+      await R28SProgress.run(
+        "vpn-op-prog",
+        "Загрузка и импорт подписки...",
+        () => api("/api/vpnclient/sub", { method: "POST", body: { action: "add", name: $("vc-sub-name").value, url: $("vc-sub-url").value } }),
+        { btn: $("btn-vc-sub-add"), okText: "Подписка добавлена" }
+      );
       $("vc-sub-name").value = "";
       $("vc-sub-url").value = "";
       toast("Подписка добавлена");
@@ -2468,9 +2782,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-vc-sub-sync").onclick = async () => {
     const id = $("vc-sub-select").value;
     if (!id) return;
-    toast("Обновление подписки...");
     try {
-      const r = await api("/api/vpnclient/sub", { method: "POST", body: { action: "sync", sub_id: id } });
+      const r = await R28SProgress.run(
+        "vpn-op-prog",
+        "Обновление подписки...",
+        () => api("/api/vpnclient/sub", { method: "POST", body: { action: "sync", sub_id: id } }),
+        { btn: $("btn-vc-sub-sync"), okText: (res) => `Обновлено серверов: ${res.nodes}` }
+      );
       toast(`Обновлено серверов: ${r.nodes}`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
@@ -2478,9 +2796,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-vc-sub-pingall").onclick = async () => {
     const id = $("vc-sub-select").value;
     if (!id) return;
-    toast("Пинг всех узлов подписки...");
     try {
-      const r = await api("/api/vpnclient/sub", { method: "POST", body: { action: "ping-all", sub_id: id } });
+      const r = await R28SProgress.run(
+        "vpn-op-prog",
+        "Пинг всех узлов подписки...",
+        () => api("/api/vpnclient/sub", { method: "POST", body: { action: "ping-all", sub_id: id } }),
+        { btn: $("btn-vc-sub-pingall"), okText: (res) => `Доступно узлов: ${res.online} / ${res.total}` }
+      );
       toast(`Доступно: ${r.online} / ${r.total}`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
@@ -2488,9 +2810,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-vc-sub-auto").onclick = async () => {
     const id = $("vc-sub-select").value;
     if (!id) return;
-    toast("Подключение в режиме Failover...");
     try {
-      const r = await api("/api/vpnclient/sub", { method: "POST", body: { action: "connect-auto", sub_id: id } });
+      const r = await R28SProgress.run(
+        "vpn-op-prog",
+        "Подключение к подписке (Failover)...",
+        () => api("/api/vpnclient/sub", { method: "POST", body: { action: "connect-auto", sub_id: id } }),
+        { btn: $("btn-vc-sub-auto"), okText: (res) => `Failover активен (узлов: ${res.nodes})` }
+      );
       toast(`Failover активен (узлов: ${r.nodes})`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
@@ -2512,15 +2838,24 @@ document.addEventListener("DOMContentLoaded", async () => {
       custom_allow: $("vc-ad-allow").value.split("\n").map((s) => s.trim()).filter(Boolean),
     };
     try {
-      await api("/api/vpnclient/adfilter", { method: "POST", body: { action: "save", ad_filter: af } });
+      await R28SProgress.run(
+        "vpn-op-prog",
+        "Применение фильтров рекламы VPN...",
+        () => api("/api/vpnclient/adfilter", { method: "POST", body: { action: "save", ad_filter: af } }),
+        { btn: $("btn-vc-ad-save"), okText: "Фильтры рекламы применены" }
+      );
       toast("Фильтры рекламы VPN применены");
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
   };
   $("btn-vc-ad-sync").onclick = async () => {
-    toast("Загрузка баз фильтров (.srs)...");
     try {
-      const r = await api("/api/vpnclient/adfilter", { method: "POST", body: { action: "sync" } });
+      const r = await R28SProgress.run(
+        "vpn-op-prog",
+        "Загрузка баз фильтров рекламы (.srs)...",
+        () => api("/api/vpnclient/adfilter", { method: "POST", body: { action: "sync" } }),
+        { btn: $("btn-vc-ad-sync"), okText: (res) => `Базы обновлены: ${res.synced || 0} OK, ${res.failed || 0} ошибок` }
+      );
       toast(`Базы обновлены: ${r.synced || 0} OK, ${r.failed || 0} ошибок`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
@@ -2592,9 +2927,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     catch (e) { toast(e.message, true); }
   };
   $("btn-rp-sync-geo").onclick = async () => {
-    toast("Скачивание GeoSite/GeoIP баз (.srs)...");
     try {
-      const r = await api("/api/vpnclient/adfilter", { method: "POST", body: { action: "sync-geo" } });
+      const r = await R28SProgress.run(
+        "vpn-op-prog",
+        "Скачивание GeoSite / GeoIP баз (.srs)...",
+        () => api("/api/vpnclient/adfilter", { method: "POST", body: { action: "sync-geo" } }),
+        { btn: $("btn-rp-sync-geo"), okText: (res) => `Geo-базы: ${res.synced || 0} OK, ${res.failed || 0} ошибок` }
+      );
       toast(`Geo-базы: ${r.synced || 0} OK, ${r.failed || 0} ошибок`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
@@ -2622,10 +2961,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
 
   // Zapret actions (real nfqws control)
-  const zpAct = (action, label) => async () => {
-    toast(`Zapret: ${label}...`);
+  const zpAct = (action, label) => async (ev) => {
     try {
-      await api("/api/vpnclient/zapret", { method: "POST", body: { action } });
+      await R28SProgress.run(
+        "vpn-op-prog",
+        `Zapret: ${label}...`,
+        () => api("/api/vpnclient/zapret", { method: "POST", body: { action } }),
+        { btn: ev && ev.currentTarget, okText: `Zapret: ${label} — OK` }
+      );
       toast(`Zapret: ${label} — OK`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); loadVPNLive(); }
@@ -2748,9 +3091,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-and-microg").onclick = andAct("install-microg");
   $("btn-and-reset").onclick = andAct("reset", "Удалить все данные Android (/data) и установленные APK?");
   $("btn-route-apply").onclick = async () => {
+    const btn = $("btn-route-apply");
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ Применение...";
     const ips = $("route-ips").value.split(",").map((s) => s.trim()).filter(Boolean);
     try { const st = await api("/api/android/route", { method: "POST", body: { enabled: $("route-enabled").checked, mode: $("route-mode").value, ips } }); renderAndroid(st); toast("Маршрутизация обновлена"); }
     catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = orig; }
   };
   const apkInputEl = $("apk-file");
   if (apkInputEl) {
@@ -2831,8 +3179,16 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (action === "awg-save") body.content = $("cfg-awg").value;
       if (action === "singbox-save") body.content = $("cfg-sb").value;
       if (action === "ovpn-save") body.content = $("cfg-ovpn").value;
-      try { await api("/api/vpn", { method: "POST", body }); toast("Выполнено: " + action); loadNativeVPN(); }
-      catch (e) { toast(e.message, true); }
+      try {
+        await R28SProgress.run(
+          "vpn-op-prog",
+          `VPN (${action})...`,
+          () => api("/api/vpn", { method: "POST", body }),
+          { btn: b, okText: `Выполнено: ${action}` }
+        );
+        toast("Выполнено: " + action);
+        loadNativeVPN();
+      } catch (e) { toast(e.message, true); }
     };
   });
 
@@ -2882,17 +3238,28 @@ document.addEventListener("DOMContentLoaded", async () => {
       wifi_mac_list: wifiMacList,
     });
     try {
-      const r = await api("/api/config", { method: "POST", body: currentCfg });
+      const r = await R28SProgress.run(
+        "net-op-prog",
+        "Сохранение и применение сети, Wi-Fi и файрвола...",
+        () => api("/api/config", { method: "POST", body: currentCfg }),
+        { btn: $("btn-save-cfg"), okText: (res) => res.warning ? "Применено с предупреждением" : "Настройки сети применены" }
+      );
       toast(r.warning ? "Сохранено с предупреждением: " + r.warning : "Настройки применены");
       loadDash();
     } catch (e) { toast(e.message, true); }
   };
 
   // AdBlock / Diag / Logs / System / Language
-  const abAct = (action) => async () => {
-    toast("AdBlock: " + action + "...");
+  const abAct = (action) => async (ev) => {
     try {
-      const a = await api("/api/adblock", { method: "POST", body: { action } });
+      const a = await R28SProgress.run(
+        "ab-op-prog",
+        action === "enable" ? "Включение DNS AdBlock и загрузка списков..." :
+        action === "update" ? "Обновление базы DNS AdBlock..." :
+        "Отключение DNS AdBlock...",
+        () => api("/api/adblock", { method: "POST", body: { action } }),
+        { btn: ev && ev.currentTarget, okText: (res) => `AdBlock: ${res.enabled ? "включён" : "выключен"} (${res.domains} доменов)` }
+      );
       $("adblock-info").textContent = `Статус: ${a.enabled ? "включён" : "выключен"} • Доменов: ${a.domains} • Обновлён: ${a.updated || "никогда"}`;
       toast("AdBlock обновлён");
     } catch (e) { toast(e.message, true); }
@@ -2901,9 +3268,18 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-ab-upd").onclick = abAct("update");
   $("btn-ab-dis").onclick = abAct("disable");
   $("btn-diag-run").onclick = async () => {
+    const tool = $("diag-tool").value;
+    const target = $("diag-target").value.trim();
     $("diag-out").textContent = "Выполнение...";
-    try { const r = await api("/api/diag", { method: "POST", body: { tool: $("diag-tool").value, target: $("diag-target").value.trim() } }); $("diag-out").textContent = r.output || "(пусто)"; }
-    catch (e) { $("diag-out").textContent = e.message; }
+    try {
+      const r = await R28SProgress.run(
+        "diag-op-prog",
+        `Выполнение ${tool}${target ? " " + target : ""}...`,
+        () => api("/api/diag", { method: "POST", body: { tool, target } }),
+        { btn: $("btn-diag-run"), okText: `Готово: ${tool}` }
+      );
+      $("diag-out").textContent = r.output || "(пусто)";
+    } catch (e) { $("diag-out").textContent = e.message; }
   };
   $("btn-log-load").onclick = loadLogs;
   $("btn-ct-load").onclick = loadConntrack;
@@ -2953,11 +3329,18 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-sec-geo-all").onclick = () => { selGeo = IPFIRE_GEO_COUNTRIES.map(([cc]) => cc); renderGeoGrid(); };
   $("btn-sec-geo-none").onclick = () => { selGeo = []; renderGeoGrid(); };
 
-  const saveAndUpdateFeed = (action, label) => async () => {
-    toast(`Сохранение и обновление: ${label}...`);
+  const saveAndUpdateFeed = (action, label) => async (ev) => {
     try {
-      await api("/api/security/config", { method: "POST", body: collectSecurityForm() });
-      const r = await api("/api/security/feeds", { method: "POST", body: { action } });
+      const r = await R28SProgress.run(
+        "sec-op-prog",
+        `Сохранение конфигурации (${label})...`,
+        async (ctrl) => {
+          await api("/api/security/config", { method: "POST", body: collectSecurityForm() });
+          ctrl.update({ text: `Загрузка и применение: ${label}...`, pct: 45 });
+          return api("/api/security/feeds", { method: "POST", body: { action } });
+        },
+        { btn: ev && ev.currentTarget, okText: (res) => res.warning ? `${label}: завершено с предупреждением` : `Готово: ${label}` }
+      );
       renderSecurity(r);
       toast(r.warning ? "Обновлено с предупреждением: " + r.warning : `Готово: ${label}`);
     } catch (e) { toast(e.message, true); }
@@ -3031,7 +3414,12 @@ document.addEventListener("DOMContentLoaded", async () => {
       const payload = collectSecurityForm();
       payload.blacklist = $("sec-ipbl-manual").value.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
       try {
-        const r = await api("/api/security/config", { method: "POST", body: payload });
+        const r = await R28SProgress.run(
+          "sec-op-prog",
+          "Применение ручного списка IP и nftables...",
+          () => api("/api/security/config", { method: "POST", body: payload }),
+          { btn: $("btn-sec-ipbl-manual-save"), okText: "Ручной список IP применён" }
+        );
         renderSecurity(r);
         toast(r.warning ? "Сохранено с предупреждением: " + r.warning : "Ручной список IP применён");
       } catch (e) { toast(e.message, true); }
@@ -3053,7 +3441,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-sec-refresh").onclick = loadSecurity;
   $("btn-sec-save").onclick = async () => {
     try {
-      const r = await api("/api/security/config", { method: "POST", body: collectSecurityForm() });
+      const r = await R28SProgress.run(
+        "sec-op-prog",
+        "Применение политики безопасности и nftables...",
+        () => api("/api/security/config", { method: "POST", body: collectSecurityForm() }),
+        { btn: $("btn-sec-save"), okText: "Политика безопасности применена" }
+      );
       renderSecurity(r);
       toast(r.warning ? "Сохранено с предупреждением: " + r.warning : "Политика безопасности применена");
     } catch (e) { toast(e.message, true); }
@@ -3129,8 +3522,31 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-restore").onclick = async () => {
     const f = $("restore-file").files[0]; if (!f) { toast("Выбери архив бэкапа", true); return; }
     const fd = new FormData(); fd.append("backup", f);
-    try { await api("/api/backup", { method: "POST", body: fd }); toast("Бэкап восстановлен"); loadConfig(); }
-    catch (e) { toast(e.message, true); }
+    R28SProgress.start("sys-backup-prog", `Передача бэкапа ${f.name}...`, { manual: true, pct: 0, btn: $("btn-restore") });
+    try {
+      await uploadWithProgress("/api/backup", fd, {
+        timeout: 240000,
+        onUploadProgress: (loaded, total, pct) => {
+          R28SProgress.update("sys-backup-prog", {
+            text: `Передача ${f.name}: ${fmtBytes(loaded)} / ${fmtBytes(total)} (${pct}%)`,
+            pct: Math.round(pct * 0.55),
+          });
+        },
+        onUploadDone: () => {
+          R28SProgress.update("sys-backup-prog", {
+            text: "Восстановление конфигов и перезапуск сервисов...",
+            pct: 75,
+            manual: false,
+          });
+        },
+      });
+      R28SProgress.done("sys-backup-prog", "Бэкап восстановлен", 8000);
+      toast("Бэкап восстановлен");
+      loadConfig();
+    } catch (e) {
+      R28SProgress.error("sys-backup-prog", e.message);
+      toast(e.message, true);
+    }
   };
   $("btn-reboot").onclick = async () => { if (!confirm("Перезагрузить роутер?")) return; await api("/api/system/action", { method: "POST", body: { action: "reboot" } }).catch(() => {}); toast("Роутер перезагружается..."); };
   $("btn-poweroff").onclick = async () => { if (!confirm("Выключить роутер?")) return; await api("/api/system/action", { method: "POST", body: { action: "poweroff" } }).catch(() => {}); toast("Питание отключается..."); };

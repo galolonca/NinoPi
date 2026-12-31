@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "${COS_DIR}/.." && pwd)"
 source "${REPO_ROOT}/scripts/common.sh"
 
 readonly OS_NAME="r28s-os"
-readonly OS_VER="2.1.1"
+readonly OS_VER="2.1.2"
 readonly OS_KVER_SUFFIX="-r28s"
 readonly OS_KVER="${KVER_NUM}${OS_KVER_SUFFIX}"
 readonly ALPINE_BRANCH="v3.23"

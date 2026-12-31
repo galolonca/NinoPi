@@ -3,14 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>R28S-OS v2.1.1 — NanoPi R28S Router</title>
+  <title>R28S-OS v2.1.2 — NanoPi R28S Router</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="desktop.css" />
 </head>
 <body>
+  <div id="global-loader" class="global-loader" aria-hidden="true"><div id="global-loader-fill" class="global-loader-fill"></div></div>
   <div id="login-view" class="login-wrap hidden">
     <form id="login-form" class="card login-card">
-      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v2.1.1</small></h1>
+      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v2.1.2</small></h1>
       <p class="muted" data-i18n="login_sub">Панель управления NanoPi R28S (RK3528A)</p>
       <label><span data-i18n="login_user">Логин</span> <input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
       <label><span data-i18n="login_pass">Пароль</span> <input type="password" id="login-pass" placeholder="r28s-admin" autocomplete="current-password" required /></label>
@@ -22,7 +23,7 @@
   <div id="app-view" class="app hidden">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v2.1.1</span></div>
+        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v2.1.2</span></div>
         <div class="brand-sub" id="sb-host">NanoPi R28S</div>
       </div>
       <nav class="nav">
@@ -229,6 +230,7 @@
           <button class="vless-tab-btn" data-vtab="zapret" data-i18n="vpn_tab_zapret">Zapret / Anti-DPI</button>
           <button class="vless-tab-btn" data-vtab="native" data-i18n="vpn_tab_native">WireGuard / AWG / OpenVPN</button>
         </div>
+        <div id="vpn-op-prog" class="op-panel compact hidden" style="margin:0 0 12px"></div>
 
         <!-- SUBPANEL: OnServer -->
         <div id="vpanel-onserver" class="vpanel active">
@@ -690,6 +692,7 @@
             <button class="btn primary" id="btn-save-cfg" data-i18n="save_apply">Сохранить и применить</button>
           </div>
         </div>
+        <div id="net-op-prog" class="op-panel compact hidden" style="margin:0 0 12px"></div>
 
         <div class="board-layout">
           <div class="card board-card">
@@ -923,6 +926,7 @@
                     <button type="button" class="btn sm primary" id="btn-wifi-scan">Сканировать эфир</button>
                   </div>
                 </div>
+                <div id="wifi-scan-prog" class="op-panel compact hidden" style="margin:0 0 8px"></div>
                 <div id="wifi-rec-ch" class="chips" style="margin-bottom:8px"></div>
                 <div class="tbl-scroll" style="max-height:170px;overflow-y:auto">
                   <table class="tbl compact"><thead><tr><th>SSID</th><th>Канал</th><th>Сигнал</th><th>Защита</th></tr></thead><tbody id="tbl-wifi-scan"><tr><td colspan="4" class="muted">Нажмите «Сканировать эфир»</td></tr></tbody></table>
@@ -976,6 +980,7 @@
               <button class="btn" id="btn-ab-upd" data-i18n="update">Обновить базу</button>
               <button class="btn danger" id="btn-ab-dis" data-i18n="disable">Выключить</button>
             </div>
+            <div id="ab-op-prog" class="op-panel compact hidden"></div>
           </div>
           <div class="card">
             <h3 data-i18n="net_pf">Проброс портов (DNAT)</h3>
@@ -1023,6 +1028,7 @@
           <button type="button" class="sec-sub-btn" data-secsub="dnsbl" data-i18n="sec_sub_dnsbl">DNS-защита (DNSBL)</button>
           <button type="button" class="sec-sub-btn" data-secsub="bans" data-i18n="sec_sub_bans">Баны и Журнал</button>
         </div>
+        <div id="sec-op-prog" class="op-panel compact hidden" style="margin:0 0 12px"></div>
 
         <!-- SUB: OVERVIEW / IPFire Firewall Options & IPS -->
         <div id="secsub-overview" class="secsub active">
@@ -1330,6 +1336,7 @@
             <input id="diag-target" class="grow" placeholder="1.1.1.1 или AA:BB:CC:DD:EE:FF" />
             <button class="btn primary" id="btn-diag-run" data-i18n="diag_run">Выполнить</button>
           </div>
+          <div id="diag-op-prog" class="op-panel compact hidden"></div>
           <pre id="diag-out" class="console"></pre>
         </div>
         <div class="grid-2">
@@ -1400,6 +1407,7 @@
               <button type="button" class="btn sm" id="btn-dk-refresh">Обновить</button>
             </div>
           </div>
+          <div id="dk-op-prog" class="op-panel compact hidden" style="margin:0 0 8px"></div>
           <div class="tbl-scroll" style="margin-bottom:8px">
             <table class="tbl compact">
               <thead><tr><th>Контейнер</th><th>Образ</th><th>Состояние</th><th>Статус</th></tr></thead>
@@ -1424,6 +1432,7 @@
               <input type="file" id="restore-file" accept=".tar.gz,.tgz" />
               <button class="btn" id="btn-restore" data-i18n="sys_restore">Восстановить</button>
             </div>
+            <div id="sys-backup-prog" class="op-panel compact hidden"></div>
           </div>
         </div>
         <div class="card" style="margin-top:14px">
@@ -1475,7 +1484,7 @@
       <div class="wiz-head">
         <div class="wiz-head-row">
           <div>
-            <h2>Добро пожаловать в R28S-OS v2.1.1</h2>
+            <h2>Добро пожаловать в R28S-OS v2.1.2</h2>
             <div class="muted small">Мастер первоначальной настройки (можно пропустить и открыть позже). Поля со звёздочкой <span class="req-star">*</span> обязательны; остальные можно оставить без изменений.</div>
           </div>
           <button type="button" class="win-btn close" id="wiz-close" title="Закрыть и пропустить">×</button>
@@ -1551,6 +1560,7 @@
         </div>
       </div>
       <div id="wiz-error" class="wiz-error hidden"></div>
+      <div id="wiz-prog" class="op-panel compact hidden" style="margin:0 18px 10px"></div>
       <div class="wiz-foot">
         <button type="button" class="btn ghost" id="wiz-skip">Пропустить</button>
         <div class="row gap" style="margin:0">

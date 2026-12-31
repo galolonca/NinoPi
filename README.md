@@ -1,4 +1,4 @@
-# R28S-OS v2.1.1 — кастомная роутерная ОС для NanoPi R28S
+# R28S-OS v2.1.2 — кастомная роутерная ОС для NanoPi R28S
 
 Облегчённая автономная роутерная операционная система для **FriendlyElec NanoPi R28S (Rockchip RK3528A, 1 ГБ ОЗУ)** на базе **Alpine Linux v3.23 (`aarch64`)**, оптимизированного ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`** и единой веб-панели на **Go 1.25** (`r28s-webui`).
 
@@ -68,6 +68,7 @@
 
 ### Диагностика, бэкапы и 10 языков
 - Полная локализация WebUI на **10 языков**: `RU`, `EN`, `ZH`, `ES`, `DE`, `FR`, `PT`, `IT`, `TR`, `JA`.
+- **Единые прогресс-бары во всей системе (v2.1.2):** тонкий глобальный индикатор сверху окна для всех запросов к роутеру, а также встроенные полосы прогресса с процентами, таймером и реальным `XMLHttpRequest`-прогрессом загрузки файлов (VPN-профили, подписки, Zapret, фильтры рекламы, GeoIP/IPS/DNSBL, сеть/Wi-Fi, AdBlock, диагностика, Docker, бэкап, мастер настройки, Проводник, обои и Диспетчер задач).
 - Бэкап и восстановление конфигов (`r28s-backup`, включая `/etc/amnezia`, правила и перезапуск сервисов).
 - Инструменты диагностики в WebUI: `ping`, `mtr`, `dig`, Wake-on-LAN, `conntrack`, а также 7 read-only проверок (`hw`, `services`, `netinfo`, `nft`, `sbcheck`, `modules`, `mem`).
 - Предустановленные консольные утилиты: `htop`, `iftop`, `iotop`, `iptraf-ng`, `tcpdump`, `iperf3`, `nmap`, `fping`, `whois`, `curl`, `wget`, `jq`, `tmux`, `mc`, `vim`, `nano`, `rsync`.
@@ -76,7 +77,7 @@
 
 ## Прошивка и первый вход
 
-1. Скачайте **`r28s-os-2.1.1-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
+1. Скачайте **`r28s-os-2.1.2-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
 2. Запишите образ на microSD (Raspberry Pi Imager, balenaEtcher, Rufus в режиме DD или `dd if=... of=/dev/sdX bs=4M status=progress conv=fsync`).
 3. Подключите кабели:
    - **LAN (`eth1`):** `192.168.10.1/24` (DHCP-сервер раздаёт `192.168.10.100–240`);

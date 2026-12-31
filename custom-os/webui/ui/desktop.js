@@ -594,6 +594,7 @@
             <label class="btn sm" style="margin:0;cursor:pointer">⬆ Загрузить<input type="file" id="fm-upload" style="display:none" /></label>
             <button class="btn sm hidden" id="fm-paste">Вставить</button>
           </div>
+          <div id="fm-op-prog" class="op-panel compact hidden" style="margin:6px 10px 0"></div>
           <div class="fm-table-wrap">
             <table class="tbl compact">
               <thead><tr><th>Имя</th><th>Размер</th><th>Изменён</th><th>Права</th><th style="width:150px">Действия</th></tr></thead>
@@ -638,16 +639,39 @@
             const bUm = document.createElement("button");
             bUm.className = "btn sm danger"; bUm.textContent = "Откл.";
             bUm.onclick = async () => {
-              try { await req("/api/fs/usb", { method: "POST", body: { action: "umount", dev: p.name } }); showToast("Отмонтирован " + p.name); loadUSB(); }
-              catch (e) { showToast(e.message, true); }
+              try {
+                if (window.R28SProgress) {
+                  await window.R28SProgress.run(
+                    q("#fm-op-prog"),
+                    `Отмонтирование /dev/${p.name}...`,
+                    () => req("/api/fs/usb", { method: "POST", body: { action: "umount", dev: p.name } }),
+                    { btn: bUm, okText: `Отмонтирован /dev/${p.name}` }
+                  );
+                } else {
+                  await req("/api/fs/usb", { method: "POST", body: { action: "umount", dev: p.name } });
+                }
+                showToast("Отмонтирован " + p.name);
+                loadUSB();
+              } catch (e) { showToast(e.message, true); }
             };
             row.append(bOpen, bUm);
           } else {
             const bM = document.createElement("button");
             bM.className = "btn sm primary"; bM.textContent = "Монтировать";
             bM.onclick = async () => {
-              try { const r = await req("/api/fs/usb", { method: "POST", body: { action: "mount", dev: p.name } }); showToast("Смонтирован в " + r.mountpoint); loadUSB(); loadDir(r.mountpoint); }
-              catch (e) { showToast(e.message, true); }
+              try {
+                const r = window.R28SProgress
+                  ? await window.R28SProgress.run(
+                      q("#fm-op-prog"),
+                      `Монтирование /dev/${p.name}...`,
+                      () => req("/api/fs/usb", { method: "POST", body: { action: "mount", dev: p.name } }),
+                      { btn: bM, okText: (res) => `Смонтирован в ${res.mountpoint}` }
+                    )
+                  : await req("/api/fs/usb", { method: "POST", body: { action: "mount", dev: p.name } });
+                showToast("Смонтирован в " + r.mountpoint);
+                loadUSB();
+                loadDir(r.mountpoint);
+              } catch (e) { showToast(e.message, true); }
             };
             row.append(bM);
           }
@@ -759,7 +783,16 @@
       const base = fmClipboard.path.split("/").pop();
       const dst = (curPath === "/" ? "" : curPath) + "/" + base;
       try {
-        await req("/api/fs/copy", { method: "POST", body: { from: fmClipboard.path, to: dst } });
+        if (window.R28SProgress) {
+          await window.R28SProgress.run(
+            q("#fm-op-prog"),
+            `Копирование ${base}...`,
+            () => req("/api/fs/copy", { method: "POST", body: { from: fmClipboard.path, to: dst } }),
+            { btn: q("#fm-paste"), okText: `Вставлено: ${base}` }
+          );
+        } else {
+          await req("/api/fs/copy", { method: "POST", body: { from: fmClipboard.path, to: dst } });
+        }
         showToast("Вставлено: " + base);
         loadDir(curPath);
         if (curPath === "/root/Desktop") loadDesktopIcons();
@@ -771,13 +804,31 @@
       const fd = new FormData();
       fd.append("path", curPath);
       fd.append("file", f);
-      showToast("Загрузка " + f.name + "...");
+      const prog = q("#fm-op-prog");
       try {
-        await req("/api/fs/upload", { method: "POST", body: fd });
+        if (window.uploadWithProgress && window.R28SProgress) {
+          window.R28SProgress.start(prog, `Передача ${f.name}...`, { manual: true, pct: 0 });
+          await window.uploadWithProgress("/api/fs/upload", fd, {
+            onUploadProgress: (loaded, total, pct) => {
+              const szTxt = window.fmtBytes ? `${window.fmtBytes(loaded)} / ${window.fmtBytes(total)}` : `${pct}%`;
+              window.R28SProgress.update(prog, { text: `Передача ${f.name}: ${szTxt} (${pct}%)`, pct: Math.round(pct * 0.9) });
+            },
+            onUploadDone: () => {
+              window.R28SProgress.update(prog, { text: `Сохранение ${f.name} на диск...`, pct: 95 });
+            },
+          });
+          window.R28SProgress.done(prog, `Загружено: ${f.name}`);
+        } else {
+          showToast("Загрузка " + f.name + "...");
+          await req("/api/fs/upload", { method: "POST", body: fd });
+        }
         showToast("Загружено: " + f.name);
         loadDir(curPath);
         if (curPath === "/root/Desktop") loadDesktopIcons();
-      } catch (err) { showToast(err.message, true); }
+      } catch (err) {
+        if (window.R28SProgress) window.R28SProgress.error(prog, err.message);
+        showToast(err.message, true);
+      }
       e.target.value = "";
     };
 
@@ -1005,6 +1056,7 @@
             <button class="btn sm" id="tm-ref">Обновить</button>
           </div>
         </div>
+        <div id="tm-op-prog" class="op-panel compact hidden" style="margin:0"></div>
         <div class="tm-pane active" id="tmt-procs">
           <div class="tbl-scroll">
             <table class="tbl compact">
@@ -1062,8 +1114,20 @@
           b.className = "btn sm" + (act === "restart" ? " primary" : (act === "stop" ? " danger" : ""));
           b.textContent = act === "start" ? "Старт" : (act === "stop" ? "Стоп" : "Рестарт");
           b.onclick = async () => {
-            try { await req("/api/tasks/service", { method: "POST", body: { service: s.name, action: act } }); showToast(`${s.name}: ${act}`); load(); }
-            catch (e) { showToast(e.message, true); }
+            try {
+              if (window.R28SProgress) {
+                await window.R28SProgress.run(
+                  q("#tm-op-prog"),
+                  `Сервис ${s.name}: ${act}...`,
+                  () => req("/api/tasks/service", { method: "POST", body: { service: s.name, action: act } }),
+                  { btn: b, okText: `${s.name}: ${act} — OK` }
+                );
+              } else {
+                await req("/api/tasks/service", { method: "POST", body: { service: s.name, action: act } });
+              }
+              showToast(`${s.name}: ${act}`);
+              load();
+            } catch (e) { showToast(e.message, true); }
           };
           wrap.appendChild(b);
         });
@@ -1110,6 +1174,7 @@
           <div class="row wrap gap">
             <label class="btn sm" style="margin:0;cursor:pointer">Загрузить свои обои (PNG/JPG/WEBP)<input type="file" id="ds-wp-up" accept="image/png,image/jpeg,image/webp" style="display:none" /></label>
           </div>
+          <div id="ds-wp-prog" class="op-panel compact hidden"></div>
         </div>
         <div class="card" style="margin:0">
           <h3>Оформление и часовой пояс</h3>
@@ -1145,12 +1210,31 @@
       if (!f) return;
       const fd = new FormData();
       fd.append("wallpaper", f);
+      const prog = q("#ds-wp-prog");
       try {
-        const r = await req("/api/desktop/wallpaper", { method: "POST", body: fd });
+        let r;
+        if (window.uploadWithProgress && window.R28SProgress) {
+          window.R28SProgress.start(prog, `Загрузка обоев ${f.name}...`, { manual: true, pct: 0 });
+          r = await window.uploadWithProgress("/api/desktop/wallpaper", fd, {
+            onUploadProgress: (loaded, total, pct) => {
+              const szTxt = window.fmtBytes ? `${window.fmtBytes(loaded)} / ${window.fmtBytes(total)}` : `${pct}%`;
+              window.R28SProgress.update(prog, { text: `Загрузка ${f.name}: ${szTxt} (${pct}%)`, pct: Math.round(pct * 0.9) });
+            },
+            onUploadDone: () => {
+              window.R28SProgress.update(prog, { text: "Применение обоев...", pct: 95 });
+            },
+          });
+          window.R28SProgress.done(prog, "Обои обновлены");
+        } else {
+          r = await req("/api/desktop/wallpaper", { method: "POST", body: fd });
+        }
         prefs.desktop = r.desktop;
         applyDesktopTheme();
         showToast("Обои обновлены");
-      } catch (err) { showToast(err.message, true); }
+      } catch (err) {
+        if (window.R28SProgress) window.R28SProgress.error(prog, err.message);
+        showToast(err.message, true);
+      }
       e.target.value = "";
     };
     q("#ds-save").onclick = async () => {
@@ -1339,8 +1423,12 @@
 
     setWizardError("");
     setWizardBusy(true, !!skip);
+    if (window.R28SProgress) {
+      window.R28SProgress.start("wiz-prog", skip ? "Сохранение настроек..." : "Сохранение и применение параметров роутера...");
+    }
     try {
       const r = await req("/api/setup/complete", { method: "POST", body });
+      if (window.R28SProgress) window.R28SProgress.done("wiz-prog", "Настройки сохранены", 2000);
       prefs.setup_completed = true;
       prefs.ui_mode = (r && r.ui_mode) || modeVal;
       prefs.language = (r && r.language) || langVal;
@@ -1358,12 +1446,14 @@
         try {
           await req("/api/ui/prefs", { method: "POST", body: { setup_completed: true, ui_mode: modeVal } });
         } catch (_) {}
+        if (window.R28SProgress) window.R28SProgress.hide("wiz-prog");
         prefs.setup_completed = true;
         prefs.ui_mode = modeVal;
         closeSetupWizard();
         setUIMode(prefs.ui_mode, false);
         showToast("Мастер пропущен (" + msg + ")", true);
       } else {
+        if (window.R28SProgress) window.R28SProgress.error("wiz-prog", msg);
         setWizardError(msg);
         showToast(msg, true);
       }

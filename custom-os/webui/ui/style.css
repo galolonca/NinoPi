@@ -553,6 +553,45 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
   font-size: 12.5px;
   transition: border-color 0.2s, background 0.2s;
 }
+.op-panel.compact {
+  margin-top: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+.op-panel.compact .op-bar {
+  height: 6px;
+  margin-top: 6px;
+}
+.op-panel.compact .op-spinner {
+  width: 13px;
+  height: 13px;
+}
+
+.global-loader {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 4000;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  background: rgba(79, 140, 255, 0.14);
+}
+.global-loader.active { opacity: 1; }
+.global-loader-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #3b82f6 0%, #60a5fa 50%, #2ec27e 100%);
+  box-shadow: 0 0 10px rgba(79, 140, 255, 0.7);
+  transition: width 0.25s ease;
+}
+.global-loader.indet .global-loader-fill {
+  position: relative;
+  width: 40%;
+  animation: op-indet 1.2s ease-in-out infinite;
+}
 .op-panel.is-active {
   border-color: rgba(59, 130, 246, 0.72);
   background: rgba(59, 130, 246, 0.12);
