@@ -88,8 +88,20 @@ sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
 
 VPN_STORE="/etc/r28s/vpn-client.json"
 VPN_ACTIVE=0
-if ip link show tun0 >/dev/null 2>&1 || ip link show wg0 >/dev/null 2>&1 || ip link show awg0 >/dev/null 2>&1 || pgrep -x sing-box >/dev/null 2>&1 || pgrep -x openvpn >/dev/null 2>&1; then
+SB_RUNNING=0
+if pgrep -x sing-box >/dev/null 2>&1; then
+    SB_RUNNING=1
     VPN_ACTIVE=1
+fi
+if ip link show tun0 >/dev/null 2>&1 || ip link show wg0 >/dev/null 2>&1 || ip link show awg0 >/dev/null 2>&1 || pgrep -x openvpn >/dev/null 2>&1; then
+    VPN_ACTIVE=1
+fi
+if [ "${SB_RUNNING}" -eq 1 ]; then
+    TUN_NAT_RULE='        oifname != "tun0" oifname "tun*" masquerade\n'
+    SB_FWD_EARLY='        iifname "br-lan" oifname "tun0" accept\n        iifname "tun0" oifname "br-lan" accept\n'
+else
+    TUN_NAT_RULE='        oifname "tun*" masquerade\n'
+    SB_FWD_EARLY=''
 fi
 if [ "${STRICT_RPF}" = "true" ] && [ "${VPN_ACTIVE}" -eq 0 ] && [ -e "/proc/sys/net/ipv4/conf/${WAN_EGRESS}/rp_filter" ]; then
     sysctl -w "net.ipv4.conf.${WAN_EGRESS}.rp_filter=1" >/dev/null 2>&1 || true
@@ -474,6 +486,7 @@ $(printf '%b' "${prov_m_in}")
 $(printf '%b' "${ipbl_in}")
 $(printf '%b' "${geo_in}")
         ct state established,related accept
+$(printf '%b' "${SB_FWD_EARLY}")
 $(printf '%b' "${INVALID_RULE}")
 $(printf '%b' "${NEWNOTSYN_RULE}")
 $(printf '%b' "${SMB_RULE_IN}")
@@ -511,6 +524,7 @@ $(printf '%b' "${ipbl_out}")
 $(printf '%b' "${geo_in}")
 $(printf '%b' "${geo_out}")
         ct state established,related accept
+$(printf '%b' "${SB_FWD_EARLY}")
 $(printf '%b' "${INVALID_RULE}")
 $(printf '%b' "${SMB_RULE_FWD}")
 
@@ -538,7 +552,7 @@ $(printf '%b' "${DNAT_LINES}")
         oifname "${WAN_EGRESS}" masquerade
         oifname "wg*" masquerade
         oifname "awg*" masquerade
-        oifname "tun*" masquerade
+$(printf '%b' "${TUN_NAT_RULE}")
     }
 
     chain mangle_prerouting {

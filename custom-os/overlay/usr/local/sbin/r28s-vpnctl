@@ -227,10 +227,15 @@ cmd_singbox_start() {
     rotate_log "${SB_LOG}"
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting sing-box..." >> "${SB_LOG}"
 
-    # Start completely detached so WebUI pipes never hang
-    start-stop-daemon --start --background --make-pidfile --pidfile "${SB_PID}" \
-        --stdout "${SB_LOG}" --stderr "${SB_LOG}" \
-        --exec "$(command -v sing-box)" -- run -c "${SB_CONF}" </dev/null >/dev/null 2>&1
+    # Start completely detached so WebUI pipes never hang (close inherited FDs 3..9)
+    (
+        for fd in 3 4 5 6 7 8 9; do
+            eval "exec ${fd}>&-" 2>/dev/null || true
+        done
+        start-stop-daemon --start --background --make-pidfile --pidfile "${SB_PID}" \
+            --stdout "${SB_LOG}" --stderr "${SB_LOG}" \
+            --exec "$(command -v sing-box)" -- run -c "${SB_CONF}" </dev/null >/dev/null 2>&1
+    )
 
     local expect_tun=0
     grep -q '"type"[[:space:]]*:[[:space:]]*"tun"' "${SB_CONF}" && expect_tun=1
@@ -260,7 +265,12 @@ cmd_singbox_start() {
     fi
 
     ensure_vpn_sysctl
+    if [ "${tun_ok}" -eq 1 ] && [ "${expect_tun}" -eq 1 ]; then
+        sysctl -w net.ipv4.conf.tun0.rp_filter=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv4.conf.br-lan.rp_filter=2 >/dev/null 2>&1 || true
+    fi
     /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+    killall -HUP dnsmasq 2>/dev/null || true
 
     if [ "${expect_tun}" -eq 1 ] && [ "${tun_ok}" -eq 0 ]; then
         echo "WARN: sing-box is running, but tun0 has not come up yet — check sing-box log" >&2
@@ -284,9 +294,14 @@ cmd_ovpn_start() {
     rotate_log "${OVPN_LOG}"
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting openvpn..." >> "${OVPN_LOG}"
 
-    start-stop-daemon --start --background --make-pidfile --pidfile "${OVPN_PID}" \
-        --stdout "${OVPN_LOG}" --stderr "${OVPN_LOG}" \
-        --exec "$(command -v openvpn)" -- --config "${OVPN_CONF}" --script-security 2 </dev/null >/dev/null 2>&1
+    (
+        for fd in 3 4 5 6 7 8 9; do
+            eval "exec ${fd}>&-" 2>/dev/null || true
+        done
+        start-stop-daemon --start --background --make-pidfile --pidfile "${OVPN_PID}" \
+            --stdout "${OVPN_LOG}" --stderr "${OVPN_LOG}" \
+            --exec "$(command -v openvpn)" -- --config "${OVPN_CONF}" --script-security 2 </dev/null >/dev/null 2>&1
+    )
 
     sleep 2
     if ! pgrep -x openvpn >/dev/null 2>&1; then
@@ -298,6 +313,7 @@ cmd_ovpn_start() {
     fi
     ensure_vpn_sysctl
     /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+    killall -HUP dnsmasq 2>/dev/null || true
 }
 
 cmd_live() {
@@ -333,14 +349,16 @@ cmd_live() {
 }
 
 cmd_extip() {
-    local socks_port=10808 via="direct" curl_proxy=()
+    local socks_port=10808 via="direct" curl_proxy=() sb_up=0 tun_up=0
     if [ -f "${STORE}" ]; then
         socks_port="$(jq -r '.settings.socks_port // 10808' "${STORE}" 2>/dev/null || echo 10808)"
     fi
-    if pgrep -x sing-box >/dev/null 2>&1 && ! ip link show tun0 >/dev/null 2>&1; then
+    pgrep -x sing-box >/dev/null 2>&1 && sb_up=1
+    ip link show tun0 >/dev/null 2>&1 && tun_up=1
+    if [ "${sb_up}" -eq 1 ] && [ "${tun_up}" -eq 0 ]; then
         curl_proxy=( --socks5-hostname "127.0.0.1:${socks_port}" )
         via="socks5"
-    elif ip link show tun0 >/dev/null 2>&1; then
+    elif [ "${tun_up}" -eq 1 ]; then
         via="tun0"
     elif ip link show wg0 >/dev/null 2>&1; then
         via="wg0"
@@ -357,6 +375,19 @@ cmd_extip() {
         isp="$(printf '%s' "${raw}" | jq -r '.connection.isp // .connection.org // ""')"
     else
         ip="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ifconfig.me/ip' 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    if [ -z "${ip}" ] && [ "${sb_up}" -eq 1 ] && [ "${tun_up}" -eq 1 ]; then
+        curl_proxy=( --socks5-hostname "127.0.0.1:${socks_port}" )
+        via="socks5 (tun0 fallback)"
+        raw="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ipwho.is/' 2>/dev/null || true)"
+        if [ -n "${raw}" ] && printf '%s' "${raw}" | jq -e '.ip' >/dev/null 2>&1; then
+            ip="$(printf '%s' "${raw}" | jq -r '.ip // ""')"
+            country="$(printf '%s' "${raw}" | jq -r '.country // ""')"
+            cc="$(printf '%s' "${raw}" | jq -r '.country_code // ""')"
+            isp="$(printf '%s' "${raw}" | jq -r '.connection.isp // .connection.org // ""')"
+        else
+            ip="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ifconfig.me/ip' 2>/dev/null | tr -d '[:space:]' || true)"
+        fi
     fi
     jq -n --arg ip "${ip}" --arg country "${country}" --arg cc "${cc}" --arg isp "${isp}" --arg via "${via}" \
         '{ip:$ip, country:$country, country_code:$cc, isp:$isp, via:$via}'
@@ -389,7 +420,7 @@ case "${cmd}" in
             '{wg_up:$wg_up, awg_up:$awg_up, awg_available:$awg_avail, awg_go_available:$awg_go, singbox_up:$singbox_up, ovpn_up:$ovpn_up, wg_conf:$wg_conf, awg_conf:$awg_conf, singbox_conf:$singbox_conf, ovpn_conf:$ovpn_conf}'
         ;;
     wg-save)
-        tmp="$(mktemp /tmp/wg.XXXXXX.conf)"
+        tmp="$(mktemp /tmp/wg-conf.XXXXXX)"
         sed 's/\r$//' > "${tmp}"
         grep -q '^\[Interface\]' "${tmp}" || { rm -f "${tmp}"; echo "ERROR: Missing [Interface] section" >&2; exit 1; }
         mv -f "${tmp}" /etc/wireguard/wg0.conf
@@ -407,13 +438,14 @@ case "${cmd}" in
         wg-quick up /etc/wireguard/wg0.conf
         ensure_vpn_sysctl
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        killall -HUP dnsmasq 2>/dev/null || true
         ;;
     wg-down)
         wg-quick down /etc/wireguard/wg0.conf >/dev/null 2>&1 || true
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     awg-save)
-        tmp="$(mktemp /tmp/awg.XXXXXX.conf)"
+        tmp="$(mktemp /tmp/awg-conf.XXXXXX)"
         sed 's/\r$//' > "${tmp}"
         grep -q '^\[Interface\]' "${tmp}" || { rm -f "${tmp}"; echo "ERROR: Missing [Interface] section" >&2; exit 1; }
         check_awg_jmin_jmax "${tmp}"
@@ -443,13 +475,14 @@ case "${cmd}" in
         fi
         ensure_vpn_sysctl
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        killall -HUP dnsmasq 2>/dev/null || true
         ;;
     awg-down)
         command -v awg-quick >/dev/null 2>&1 && awg-quick down /etc/wireguard/awg0.conf >/dev/null 2>&1 || true
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     singbox-save)
-        tmp="$(mktemp /tmp/sb.XXXXXX.json)"
+        tmp="$(mktemp /tmp/sb-conf.XXXXXX)"
         sed 's/\r$//' > "${tmp}"
         jq . "${tmp}" >/dev/null
         if command -v sing-box >/dev/null 2>&1; then

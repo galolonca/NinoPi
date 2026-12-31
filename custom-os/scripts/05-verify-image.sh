@@ -161,6 +161,9 @@ for f in "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*; do
     else
         BAD_SCRIPTS="${BAD_SCRIPTS} crlf:$(basename "${f}")"
     fi
+    if grep -qE 'mktemp[^[:cntrl:]]*XXXXXX[^"'\''[:space:])]' "${f}" 2>/dev/null; then
+        BAD_SCRIPTS="${BAD_SCRIPTS} busybox-mktemp-suffix:$(basename "${f}")"
+    fi
 done
 if grep -q 'wps_state=' "${MNT}/usr/local/sbin/r28s-netapply" 2>/dev/null; then
     BAD_SCRIPTS="${BAD_SCRIPTS} wps_state-in-netapply"

@@ -66,15 +66,23 @@ seed_lists() {
         cat > "${hosts_file}" <<'EOF'
 youtube.com
 youtu.be
+yt.be
 googlevideo.com
 ytimg.com
 ggpht.com
+yt3.ggpht.com
+youtube-nocookie.com
+youtubekids.com
 youtubei.googleapis.com
+jnn-pa.googleapis.com
+video.google.com
+googleusercontent.com
 discord.com
 discord.gg
 discordapp.com
 discordapp.net
 discord.media
+discordcdn.com
 instagram.com
 cdninstagram.com
 facebook.com
@@ -86,17 +94,35 @@ EOF
     fi
 }
 
+zapret_seqovl_size() {
+    local sz=517 raw
+    if [ -s "${FAKE_DIR}/tls_clienthello_www_google_com.bin" ]; then
+        raw="$(wc -c < "${FAKE_DIR}/tls_clienthello_www_google_com.bin" 2>/dev/null | tr -d '[:space:]' || echo 0)"
+        case "${raw}" in ''|*[!0-9]*) raw=0 ;; esac
+        if [ "${raw}" -ge 100 ] && [ "${raw}" -le 1400 ]; then
+            sz="${raw}"
+        fi
+    fi
+    printf '%s' "${sz}"
+}
+
 build_strategy_args() {
-    local strat_id="$1" custom_raw=""
+    local strat_id="$1" custom_raw="" seqovl_sz
+    seqovl_sz="$(zapret_seqovl_size)"
     case "${strat_id}" in
         general|"")
             cat <<EOF
---filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --new --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,midsld --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin
+--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --new --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-split-seqovl=${seqovl_sz} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-repeats=6 --dpi-desync-fooling=badseq,md5sig --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin
+EOF
+            ;;
+        youtube-no-quic)
+            cat <<EOF
+--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --new --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-split-seqovl=${seqovl_sz} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=50000-50100 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-unknown-udp=${FAKE_DIR}/discord-ip-discovery-with-port.bin
 EOF
             ;;
         youtube-discord)
             cat <<EOF
---filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=8 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin --new --filter-udp=50000-50100 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-unknown-udp=${FAKE_DIR}/discord-ip-discovery-with-port.bin
+--filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-split-seqovl=${seqovl_sz} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=8 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin --new --filter-udp=50000-50100 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-unknown-udp=${FAKE_DIR}/discord-ip-discovery-with-port.bin
 EOF
             ;;
         simple-fake)
@@ -104,7 +130,7 @@ EOF
             ;;
         alt-multisplit)
             cat <<EOF
---filter-tcp=443 --dpi-desync=multisplit --dpi-desync-split-seqovl=2 --dpi-desync-split-pos=1,midsld --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=4 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin
+--filter-tcp=443 --dpi-desync=multisplit --dpi-desync-split-seqovl=${seqovl_sz} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-split-pos=1,midsld --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=4 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin
 EOF
             ;;
         fakedsplit-badseq)
@@ -124,9 +150,81 @@ EOF
                 exit 1
             fi
             custom_raw="${custom_raw//\$\{FAKE_DIR\}/${FAKE_DIR}}"
+            custom_raw="${custom_raw//\$\{SEQOVL_SZ\}/${seqovl_sz}}"
             printf '%s\n' "${custom_raw}"
             ;;
     esac
+}
+
+# Inject filter_args into EVERY --new profile slice except raw voice-only UDP 50000-50100 profiles.
+# Populates global array NFQWS_PROFILE_ARGS.
+build_profile_args_with_filters() {
+    local -a raw_args=() cur_slice=()
+    local -a filters=()
+    local mode="$1" tok
+    shift
+    read -ra raw_args <<< "$*"
+
+    case "${mode}" in
+        hostlist)
+            filters+=( --hostlist="${DATA_DIR}/hosts-user.txt" )
+            [ -s "${DATA_DIR}/hosts-exclude.txt" ] && filters+=( --hostlist-exclude="${DATA_DIR}/hosts-exclude.txt" )
+            ;;
+        autohostlist)
+            touch "${DATA_DIR}/autohostlist.txt"
+            filters+=( --hostlist-auto="${DATA_DIR}/autohostlist.txt" --hostlist="${DATA_DIR}/hosts-user.txt" )
+            [ -s "${DATA_DIR}/hosts-exclude.txt" ] && filters+=( --hostlist-exclude="${DATA_DIR}/hosts-exclude.txt" )
+            ;;
+        ipset)
+            [ -s "${DATA_DIR}/ipset-user.txt" ] && filters+=( --ipset="${DATA_DIR}/ipset-user.txt" )
+            ;;
+        none)
+            ;;
+    esac
+
+    NFQWS_PROFILE_ARGS=()
+    flush_slice() {
+        [ "${#cur_slice[@]}" -eq 0 ] && return 0
+        local is_voice_only=0 has_tcp=0 has_udp443=0 has_voice=0 t
+        for t in "${cur_slice[@]}"; do
+            case "${t}" in
+                --filter-tcp=*) has_tcp=1 ;;
+                --filter-udp=443|--filter-udp=*,443*|--filter-udp=*443*) has_udp443=1 ;;
+                --filter-udp=50000-50100) has_voice=1 ;;
+            esac
+        done
+        if [ "${has_voice}" -eq 1 ] && [ "${has_tcp}" -eq 0 ] && [ "${has_udp443}" -eq 0 ]; then
+            is_voice_only=1
+        fi
+        NFQWS_PROFILE_ARGS+=( "${cur_slice[@]}" )
+        if [ "${is_voice_only}" -eq 0 ] && [ "${#filters[@]}" -gt 0 ]; then
+            NFQWS_PROFILE_ARGS+=( "${filters[@]}" )
+        fi
+        cur_slice=()
+    }
+
+    for tok in "${raw_args[@]}"; do
+        if [ "${tok}" = "--new" ]; then
+            flush_slice
+            NFQWS_PROFILE_ARGS+=( "--new" )
+        else
+            cur_slice+=( "${tok}" )
+        fi
+    done
+    flush_slice
+}
+
+collect_vpn_server_ipv4s() {
+    local sb_conf="/etc/sing-box/config.json" ips=""
+    if [ -s "${sb_conf}" ] && command -v jq >/dev/null 2>&1; then
+        ips="$(jq -r '
+            [
+                (.outbounds[]? | .server? // empty),
+                (.endpoints[]? | .peers[]? | .address? // empty)
+            ] | unique[]
+        ' "${sb_conf}" 2>/dev/null | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | paste -sd, - || true)"
+    fi
+    printf '%s' "${ips}"
 }
 
 remove_nft() {
@@ -135,8 +233,13 @@ remove_nft() {
 }
 
 apply_nft() {
-    local wan_if wan_mode wan_egress tcp_ports udp_ports disable_ipv6 filter_icmp
+    local active_strat="${1:-general}" strat_str="${2:-}"
+    local wan_if wan_mapped wan_mode wan_egress tcp_ports udp_ports disable_ipv6 filter_icmp
     wan_if="$(jq -r '.wan_if // "eth0"' "${CFG}")"
+    if [ -x /usr/local/sbin/r28s-ifmap ]; then
+        wan_mapped="$(/usr/local/sbin/r28s-ifmap --wan 2>/dev/null || true)"
+        [ -n "${wan_mapped}" ] && wan_if="${wan_mapped}"
+    fi
     wan_mode="$(jq -r '.wan_mode // "dhcp"' "${CFG}")"
     if [ "${wan_mode}" = "pppoe" ]; then
         wan_egress="ppp0"
@@ -155,6 +258,11 @@ apply_nft() {
         filter_icmp="$(jq -r 'if .zapret.filter_icmp == false then "false" else "true" end' "${STORE}")"
     fi
 
+    # Automatically include Discord voice range when used by active strategy
+    if [[ "${strat_str}" == *"50000-50100"* ]] && [[ ",${udp_ports}," != *",50000-50100,"* ]]; then
+        udp_ports="${udp_ports},50000-50100"
+    fi
+
     local tcp_set="${tcp_ports//,/, }"
     local udp_set="${udp_ports//,/, }"
     local ipv6_drop=""
@@ -166,27 +274,56 @@ apply_nft() {
         icmp_rule="        iifname \"${wan_egress}\" icmp type time-exceeded drop"
     fi
 
-    # Always use `queue num 200 bypass` and skip packets marked 0x40000000 by nfqws
+    local vpn_ips vpn_excl_rule=""
+    vpn_ips="$(collect_vpn_server_ipv4s)"
+    if [ -n "${vpn_ips}" ]; then
+        vpn_excl_rule="        ip daddr { ${vpn_ips//,/, } } return"
+    fi
+
+    local quic_chains=""
+    if [ "${active_strat}" = "youtube-no-quic" ]; then
+        quic_chains="
+    chain quic_reject_fwd {
+        type filter hook forward priority filter; policy accept;
+${vpn_excl_rule}
+        oifname \"${wan_egress}\" udp dport 443 reject
+    }
+
+    chain quic_reject_out {
+        type filter hook output priority filter; policy accept;
+        meta mark & ${DESYNC_MARK} != 0 return
+${vpn_excl_rule}
+        oifname \"${wan_egress}\" udp dport 443 reject
+    }"
+    fi
+
+    # Always use `queue num 200 bypass`, POSTNAT priority `srcnat + 1`, and skip packets marked 0x40000000
     cat > "${NFT_FILE}" <<EOF
 #!/usr/sbin/nft -f
 table inet r28s_zapret
 delete table inet r28s_zapret
 
 table inet r28s_zapret {
+    chain output_raw {
+        type filter hook output priority raw; policy accept;
+        meta mark & ${DESYNC_MARK} != 0 notrack
+    }
+
     chain postrouting {
-        type filter hook postrouting priority mangle; policy accept;
+        type filter hook postrouting priority srcnat + 1; policy accept;
         meta mark & ${DESYNC_MARK} != 0 return
         ip daddr { 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 } return
+${vpn_excl_rule}
 ${ipv6_drop}
-        oifname "${wan_egress}" tcp dport { ${tcp_set} } ct original packets 1-12 queue num ${QNUM} bypass
-        oifname "${wan_egress}" udp dport { ${udp_set} } ct original packets 1-12 queue num ${QNUM} bypass
+        oifname "${wan_egress}" tcp dport { ${tcp_set} } ct original packets 1-15 queue num ${QNUM} bypass
+        oifname "${wan_egress}" udp dport { ${udp_set} } ct original packets 1-15 queue num ${QNUM} bypass
     }
 
     chain prerouting {
-        type filter hook prerouting priority filter; policy accept;
+        type filter hook prerouting priority dstnat - 1; policy accept;
 ${icmp_rule}
-        iifname "${wan_egress}" tcp sport { ${tcp_set} } ct reply packets 1-3 queue num ${QNUM} bypass
-    }
+        iifname "${wan_egress}" tcp sport { ${tcp_set} } ct reply packets 1-5 queue num ${QNUM} bypass
+    }${quic_chains}
 }
 EOF
     nft -c -f "${NFT_FILE}"
@@ -256,26 +393,8 @@ cmd_start() {
 
     local strat_str
     strat_str="$(build_strategy_args "${active_strat}")"
-    local -a strat_args=()
-    read -ra strat_args <<< "${strat_str}"
-
-    local -a filter_args=()
-    case "${mode_filter}" in
-        hostlist)
-            filter_args+=( --hostlist="${DATA_DIR}/hosts-user.txt" )
-            [ -s "${DATA_DIR}/hosts-exclude.txt" ] && filter_args+=( --hostlist-exclude="${DATA_DIR}/hosts-exclude.txt" )
-            ;;
-        autohostlist)
-            touch "${DATA_DIR}/autohostlist.txt"
-            filter_args+=( --hostlist-auto="${DATA_DIR}/autohostlist.txt" --hostlist="${DATA_DIR}/hosts-user.txt" )
-            [ -s "${DATA_DIR}/hosts-exclude.txt" ] && filter_args+=( --hostlist-exclude="${DATA_DIR}/hosts-exclude.txt" )
-            ;;
-        ipset)
-            [ -s "${DATA_DIR}/ipset-user.txt" ] && filter_args+=( --ipset="${DATA_DIR}/ipset-user.txt" )
-            ;;
-        none)
-            ;;
-    esac
+    local -a NFQWS_PROFILE_ARGS=()
+    build_profile_args_with_filters "${mode_filter}" "${strat_str}"
 
     # Rotate log if > 256 KiB
     if [ -f "${LOGFILE}" ] && [ "$(wc -c < "${LOGFILE}" 2>/dev/null || echo 0)" -gt 262144 ]; then
@@ -283,13 +402,17 @@ cmd_start() {
     fi
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting nfqws (strategy=${active_strat}, mode=${mode_filter})" >> "${LOGFILE}"
 
-    start-stop-daemon --start --background --make-pidfile --pidfile "${PIDFILE}" \
-        --stdout "${LOGFILE}" --stderr "${LOGFILE}" \
-        --exec "${NFQWS_BIN}" -- \
-        --qnum="${QNUM}" \
-        --dpi-desync-fwmark="${DESYNC_MARK}" \
-        "${filter_args[@]}" \
-        "${strat_args[@]}" </dev/null >/dev/null 2>&1
+    (
+        for fd in 3 4 5 6 7 8 9; do
+            eval "exec ${fd}>&-" 2>/dev/null || true
+        done
+        start-stop-daemon --start --background --make-pidfile --pidfile "${PIDFILE}" \
+            --stdout "${LOGFILE}" --stderr "${LOGFILE}" \
+            --exec "${NFQWS_BIN}" -- \
+            --qnum="${QNUM}" \
+            --dpi-desync-fwmark="${DESYNC_MARK}" \
+            "${NFQWS_PROFILE_ARGS[@]}" </dev/null >/dev/null 2>&1
+    )
 
     sleep 1
     if ! nfqws_pid >/dev/null; then
@@ -300,7 +423,7 @@ cmd_start() {
     fi
 
     if [ "${apply_fw}" = "true" ]; then
-        if ! apply_nft; then
+        if ! apply_nft "${active_strat}" "${strat_str}"; then
             cmd_stop
             echo "ERROR: failed to apply nftables NFQUEUE rules for Zapret" >&2
             exit 1

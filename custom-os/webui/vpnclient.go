@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -249,7 +250,7 @@ func defaultVPNClientStore() VPNClientStore {
 			DNSQuery:        "UseIPv4",
 			DomainResolver:  "dns-direct",
 			AutoDetectIface: true,
-			TUNStack:        "mixed",
+			TUNStack:        "gvisor",
 			TUNMTU:          1400,
 			TUNStrictRoute:  false,
 		},
@@ -343,7 +344,7 @@ func (s *Server) loadVPNStoreLocked() VPNClientStore {
 		st.Settings.TUNMTU = 1400
 	}
 	if st.Settings.TUNStack == "" {
-		st.Settings.TUNStack = "mixed"
+		st.Settings.TUNStack = "gvisor"
 	}
 	if st.Zapret.Favorites == nil {
 		st.Zapret.Favorites = []string{}
@@ -927,6 +928,90 @@ func localRuleSetExists(rulesDir, tag string) (string, bool) {
 	return p, true
 }
 
+func readWanDHCPDNS() string {
+	data, err := os.ReadFile("/run/r28s-wan-dns")
+	if err != nil {
+		return ""
+	}
+	for _, ln := range strings.Split(string(data), "\n") {
+		ip := strings.TrimSpace(ln)
+		if isValidIPv4(ip) {
+			return ip
+		}
+	}
+	return ""
+}
+
+func resolveHostIPv4s(host string) []string {
+	host = strings.TrimSpace(host)
+	if host == "" || isValidIPv4(host) || net.ParseIP(host) != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, ip := range ips {
+		s := ip.String()
+		if isValidIPv4(s) && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func buildWireGuardEndpoint(tag string, p VPNProfile) (map[string]any, error) {
+	if p.Host == "" || p.Port <= 0 {
+		return nil, errors.New("wireguard profile missing host/port")
+	}
+	addrList := []string{"172.19.1.2/32"}
+	if p.LocalAddr != "" {
+		addrList = []string{}
+		for _, a := range strings.Split(p.LocalAddr, ",") {
+			a = strings.TrimSpace(a)
+			if a != "" {
+				if !strings.Contains(a, "/") {
+					if ip := net.ParseIP(a); ip != nil && ip.To4() == nil {
+						a += "/128"
+					} else {
+						a += "/32"
+					}
+				}
+				addrList = append(addrList, a)
+			}
+		}
+		if len(addrList) == 0 {
+			addrList = []string{"172.19.1.2/32"}
+		}
+	}
+	peer := map[string]any{
+		"address":     p.Host,
+		"port":        p.Port,
+		"public_key":  p.PublicKey,
+		"allowed_ips": []string{"0.0.0.0/0"},
+	}
+	if len(p.Reserved) == 3 {
+		peer["reserved"] = p.Reserved
+	}
+	mtu := p.MTU
+	if mtu <= 0 {
+		mtu = 1400
+	}
+	return map[string]any{
+		"type":        "wireguard",
+		"tag":         tag,
+		"address":     addrList,
+		"private_key": p.PrivateKey,
+		"peers":       []map[string]any{peer},
+		"mtu":         mtu,
+	}, nil
+}
+
 func buildSingleOutbound(tag string, p VPNProfile) (map[string]any, error) {
 	if p.Host == "" || p.Port <= 0 {
 		return nil, errors.New("profile missing host/port")
@@ -940,9 +1025,14 @@ func buildSingleOutbound(tag string, p VPNProfile) (map[string]any, error) {
 	case "vless":
 		out["type"] = "vless"
 		out["uuid"] = p.UUID
-		if p.Flow != "" {
-			out["flow"] = p.Flow
+		flow := strings.TrimSpace(p.Flow)
+		if flow == "xtls-rprx-vision-udp443" {
+			flow = "xtls-rprx-vision"
 		}
+		if flow != "" {
+			out["flow"] = flow
+		}
+		out["packet_encoding"] = "xudp"
 	case "trojan":
 		out["type"] = "trojan"
 		out["password"] = p.Password
@@ -970,32 +1060,7 @@ func buildSingleOutbound(tag string, p VPNProfile) (map[string]any, error) {
 		out["uuid"] = p.UUID
 		out["security"] = "auto"
 	case "wireguard":
-		out["type"] = "wireguard"
-		out["private_key"] = p.PrivateKey
-		out["peer_public_key"] = p.PublicKey
-		addrList := []string{"172.19.1.2/32"}
-		if p.LocalAddr != "" {
-			addrList = []string{}
-			for _, a := range strings.Split(p.LocalAddr, ",") {
-				a = strings.TrimSpace(a)
-				if a != "" {
-					if !strings.Contains(a, "/") {
-						a += "/32"
-					}
-					addrList = append(addrList, a)
-				}
-			}
-		}
-		out["local_address"] = addrList
-		if p.MTU > 0 {
-			out["mtu"] = p.MTU
-		} else {
-			out["mtu"] = 1400
-		}
-		if len(p.Reserved) == 3 {
-			out["reserved"] = p.Reserved
-		}
-		return out, nil
+		return nil, errors.New("wireguard must be built as a sing-box 1.12 endpoint")
 	case "socks":
 		out["type"] = "socks"
 		if p.Username != "" {
@@ -1033,8 +1098,12 @@ func buildSingleOutbound(tag string, p VPNProfile) (map[string]any, error) {
 				tlsObj["alpn"] = alpn
 			}
 		}
-		if p.FP != "" {
-			tlsObj["utls"] = map[string]any{"enabled": true, "fingerprint": p.FP}
+		fp := strings.TrimSpace(p.FP)
+		if fp == "" && p.Security == "reality" {
+			fp = "chrome"
+		}
+		if fp != "" {
+			tlsObj["utls"] = map[string]any{"enabled": true, "fingerprint": fp}
 		}
 		if p.Security == "reality" {
 			tlsObj["reality"] = map[string]any{
@@ -1046,11 +1115,30 @@ func buildSingleOutbound(tag string, p VPNProfile) (map[string]any, error) {
 		out["tls"] = tlsObj
 	}
 
-	switch p.Transport {
+	switch strings.ToLower(strings.TrimSpace(p.Transport)) {
 	case "ws":
 		t := map[string]any{"type": "ws"}
-		if p.Path != "" {
-			t["path"] = p.Path
+		wsPath := p.Path
+		if idx := strings.IndexByte(wsPath, '?'); idx >= 0 {
+			qStr := wsPath[idx+1:]
+			if qv, err := url.ParseQuery(qStr); err == nil {
+				if edStr := qv.Get("ed"); edStr != "" {
+					if ed, err := strconv.Atoi(edStr); err == nil && ed > 0 {
+						t["max_early_data"] = ed
+						t["early_data_header_name"] = "Sec-WebSocket-Protocol"
+						qv.Del("ed")
+						restQ := qv.Encode()
+						if restQ != "" {
+							wsPath = wsPath[:idx] + "?" + restQ
+						} else {
+							wsPath = wsPath[:idx]
+						}
+					}
+				}
+			}
+		}
+		if wsPath != "" {
+			t["path"] = wsPath
 		}
 		if p.HostHeader != "" {
 			t["headers"] = map[string]any{"Host": p.HostHeader}
@@ -1071,6 +1159,17 @@ func buildSingleOutbound(tag string, p VPNProfile) (map[string]any, error) {
 			t["host"] = p.HostHeader
 		}
 		out["transport"] = t
+	case "http", "h2":
+		t := map[string]any{"type": "http"}
+		if p.Path != "" {
+			t["path"] = p.Path
+		}
+		if p.HostHeader != "" {
+			t["host"] = []string{p.HostHeader}
+		}
+		out["transport"] = t
+	case "xhttp", "splithttp":
+		return nil, errors.New("transport xhttp/splithttp is not supported by sing-box 1.12; use tcp, ws, grpc, or httpupgrade")
 	}
 	return out, nil
 }
@@ -1083,17 +1182,35 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 		rulesDir = vpnRulesDefaultDir
 	}
 
+	endpoints := []map[string]any{}
 	outbounds := []map[string]any{}
 	if len(profiles) == 1 {
-		po, err := buildSingleOutbound("proxy", profiles[0])
-		if err != nil {
-			return nil, err
+		if profiles[0].Protocol == "wireguard" {
+			ep, err := buildWireGuardEndpoint("proxy", profiles[0])
+			if err != nil {
+				return nil, err
+			}
+			endpoints = append(endpoints, ep)
+		} else {
+			po, err := buildSingleOutbound("proxy", profiles[0])
+			if err != nil {
+				return nil, err
+			}
+			outbounds = append(outbounds, po)
 		}
-		outbounds = append(outbounds, po)
 	} else {
 		tags := make([]string, 0, len(profiles))
 		for i, p := range profiles {
 			tag := fmt.Sprintf("node-%d", i)
+			if p.Protocol == "wireguard" {
+				ep, err := buildWireGuardEndpoint(tag, p)
+				if err != nil {
+					continue
+				}
+				endpoints = append(endpoints, ep)
+				tags = append(tags, tag)
+				continue
+			}
 			po, err := buildSingleOutbound(tag, p)
 			if err != nil {
 				continue
@@ -1116,7 +1233,7 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 	outbounds = append(outbounds, map[string]any{"type": "direct", "tag": "direct"})
 
 	// Resolve direct/remote DNS IPv4 addresses (plain IPv4 required for sing-box 1.12+)
-	directDNSIP := "1.1.1.1"
+	directDNSIP := "77.88.8.8"
 	remoteDNSIP := "1.1.1.1"
 	var dnsCandidates []string
 	for _, d := range strings.Split(st.DNSServers, ",") {
@@ -1125,12 +1242,13 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 			dnsCandidates = append(dnsCandidates, d)
 		}
 	}
-	if len(dnsCandidates) > 0 {
+	if wanDNS := readWanDHCPDNS(); wanDNS != "" {
+		directDNSIP = wanDNS
+	} else if len(dnsCandidates) > 0 {
 		directDNSIP = dnsCandidates[0]
-		remoteDNSIP = dnsCandidates[0]
 	}
-	if len(dnsCandidates) > 1 {
-		remoteDNSIP = dnsCandidates[1]
+	if len(dnsCandidates) > 0 {
+		remoteDNSIP = dnsCandidates[0]
 	}
 
 	// Collect available local .srs rule-sets (only include files that exist on disk!)
@@ -1259,7 +1377,7 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 	if st.RouteLAN {
 		stack := st.TUNStack
 		if stack != "gvisor" && stack != "system" && stack != "mixed" {
-			stack = "mixed"
+			stack = "gvisor"
 		}
 		mtu := st.TUNMTU
 		if mtu < 1200 || mtu > 9000 {
@@ -1286,6 +1404,10 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 		for _, p := range profiles {
 			if isValidIPv4(p.Host) {
 				addExcl(p.Host + "/32")
+			} else {
+				for _, resolved := range resolveHostIPv4s(p.Host) {
+					addExcl(resolved + "/32")
+				}
 			}
 		}
 		inbounds = append(inbounds, map[string]any{
@@ -1429,7 +1551,7 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 	}
 
 	cfg := map[string]any{
-		"log": map[string]any{"level": "warn", "timestamp": true},
+		"log": map[string]any{"level": "info", "timestamp": true},
 		"dns": map[string]any{
 			"servers": []map[string]any{
 				{
@@ -1440,9 +1562,9 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 				},
 				{
 					"tag":         "dns-remote",
-					"type":        "https",
+					"type":        "tcp",
 					"server":      remoteDNSIP,
-					"server_port": 443,
+					"server_port": 53,
 					"detour":      "proxy",
 				},
 			},
@@ -1454,6 +1576,9 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
 		"route":     routeObj,
+	}
+	if len(endpoints) > 0 {
+		cfg["endpoints"] = endpoints
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }

@@ -11,6 +11,7 @@ case "$1" in
     deconfig)
         ip addr flush dev "${IFACE}" 2>/dev/null || true
         ip link set "${IFACE}" up 2>/dev/null || true
+        rm -f /run/r28s-wan-dns
         ;;
     bound|renew)
         if [ -n "${mtu:-}" ]; then
@@ -28,6 +29,21 @@ case "$1" in
                 ip route replace default via "${r}" dev "${IFACE}" metric 100 2>/dev/null || true
                 break
             done
+        fi
+        if [ -n "${dns:-}" ]; then
+            _dns_tmp="/run/r28s-wan-dns.tmp"
+            : > "${_dns_tmp}"
+            for d in ${dns}; do
+                case "${d}" in
+                    *[!0-9.]*|'') continue ;;
+                    *.*.*.*) printf '%s\n' "${d}" >> "${_dns_tmp}" ;;
+                esac
+            done
+            if [ -s "${_dns_tmp}" ]; then
+                mv -f "${_dns_tmp}" /run/r28s-wan-dns
+            else
+                rm -f "${_dns_tmp}" /run/r28s-wan-dns
+            fi
         fi
         ;;
     leasefail|nak)

@@ -27,7 +27,7 @@ set_op_state() {
     local op="$1" msg="${2:-}" pct="${3:-0}" stage="${4:-}" tmp
     case "${pct}" in ''|*[!0-9]*) pct=0 ;; esac
     [ "${pct}" -gt 100 ] && pct=100
-    tmp="$(mktemp /run/r28s-android-op.XXXXXX.json)"
+    tmp="$(mktemp /run/r28s-android-op.XXXXXX)"
     jq -n --arg op "${op}" --arg msg "${msg}" --argjson pct "${pct}" --arg stage "${stage}" \
         '{operation: $op, message: $msg, progress: $pct, stage: $stage}' > "${tmp}"
     mv -f "${tmp}" "${OP_STATE_FILE}"
@@ -129,7 +129,7 @@ android_log_tail() {
 save_image_cfg() {
     local img="$1" tmp
     [ -n "${img}" ] || return 0
-    tmp="$(mktemp /tmp/r28s-cfg.XXXXXX.json)"
+    tmp="$(mktemp /tmp/r28s-cfg.XXXXXX)"
     jq --arg img "${img}" '.android.image = $img' "${CFG}" > "${tmp}"
     mv -f "${tmp}" /etc/r28s/config.json
     chmod 0600 /etc/r28s/config.json
@@ -1001,7 +1001,7 @@ cmd_route_sync() {
 cmd_route_set() {
     local en="$1" mode="${2:-all}" ips_csv="${3:-}"
     local tmp ips_json
-    tmp="$(mktemp /tmp/r28s-cfg.XXXXXX.json)"
+    tmp="$(mktemp /tmp/r28s-cfg.XXXXXX)"
     if [ -n "${ips_csv}" ]; then
         ips_json="$(printf '%s' "${ips_csv}" | jq -R 'split(",") | map(gsub("^\\s+|\\s+$";"")) | map(select(length > 0))')"
     else

@@ -116,7 +116,9 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 	}
 	for _, want := range []string{
 		`"type": "vless"`,
-		`"type": "https"`,
+		`"type": "tcp"`,
+		`"stack": "gvisor"`,
+		`"packet_encoding": "xudp"`,
 		`"default_domain_resolver": "dns-direct"`,
 		`"route_exclude_address"`,
 		`"192.168.0.0/16"`,
@@ -133,6 +135,46 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 	for _, forbid := range []string{`"outbound": "block"`, `"type": "block"`, `"adblock-adguard"`, `"geosite-youtube"`} {
 		if bytes.Contains(cfgBytes, []byte(forbid)) {
 			t.Fatalf("unexpected legacy/missing rule_set field %s in:\n%s", forbid, string(cfgBytes))
+		}
+	}
+
+	// Verify VLESS Reality default fingerprint, vision-udp443 normalization, WS ?ed=, and xhttp error
+	vr, err := parseVPNURI("vless://11111111-2222-3333-4444-555555555555@198.51.100.1:443?type=ws&security=reality&sni=example.org&pbk=PUB&sid=ab&flow=xtls-rprx-vision-udp443&path=%2Fws%3Fed%3D2048#VR", "")
+	if err != nil {
+		t.Fatalf("parseVPNURI reality failed: %v", err)
+	}
+	vrBytes, err := buildSingBoxConfig([]VPNProfile{vr}, rp, st.Settings, ad, nil, rulesDir)
+	if err != nil {
+		t.Fatalf("buildSingBoxConfig reality failed: %v", err)
+	}
+	for _, want := range []string{
+		`"flow": "xtls-rprx-vision"`,
+		`"fingerprint": "chrome"`,
+		`"packet_encoding": "xudp"`,
+		`"max_early_data": 2048`,
+		`"early_data_header_name": "Sec-WebSocket-Protocol"`,
+		`"path": "/ws"`,
+	} {
+		if !bytes.Contains(vrBytes, []byte(want)) {
+			t.Fatalf("missing expected VLESS Reality/WS field %s in:\n%s", want, string(vrBytes))
+		}
+	}
+	if _, err := buildSingleOutbound("x", VPNProfile{Protocol: "vless", Host: "198.51.100.1", Port: 443, UUID: "u", Transport: "xhttp"}); err == nil {
+		t.Fatal("expected error for unsupported xhttp transport")
+	}
+
+	// Verify WireGuard uses sing-box 1.12 top-level "endpoints"
+	wgProf, err := parseVPNURI("wireguard://PRIVKEY=@198.51.100.10:51820?publickey=PUBKEY&address=10.0.0.2/32&mtu=1380&reserved=1,2,3#WG", "")
+	if err != nil {
+		t.Fatalf("parseVPNURI wireguard failed: %v", err)
+	}
+	wgBytes, err := buildSingBoxConfig([]VPNProfile{wgProf}, rp, st.Settings, ad, nil, rulesDir)
+	if err != nil {
+		t.Fatalf("buildSingBoxConfig wireguard failed: %v", err)
+	}
+	for _, want := range []string{`"endpoints"`, `"type": "wireguard"`, `"peers"`, `"allowed_ips"`, `"reserved"`} {
+		if !bytes.Contains(wgBytes, []byte(want)) {
+			t.Fatalf("missing expected WireGuard endpoint field %s in:\n%s", want, string(wgBytes))
 		}
 	}
 
