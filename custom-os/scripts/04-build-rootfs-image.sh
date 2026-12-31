@@ -228,29 +228,29 @@ cp -a "${ZAPRET_SRC}/nfq" "${MNT}/tmp/zapret-build/"
 cp -a "${ZAPRET_SRC}/files/fake" "${MNT}/tmp/zapret-build/"
 cp -a "${AWG_TOOLS_SRC}/src/." "${MNT}/tmp/awg-tools-build/"
 chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
-    apk add --no-cache --virtual .native-build build-base linux-headers libnetfilter_queue-dev libnfnetlink-dev libmnl-dev zlib-dev
+    apk add --no-cache --virtual .native-build build-base linux-headers bsd-compat-headers libcap-dev libnetfilter_queue-dev libnfnetlink-dev libmnl-dev zlib-dev
     make -C /tmp/zapret-build/nfq OPTIMIZE=-O2
     install -D -m 0755 /tmp/zapret-build/nfq/nfqws /usr/local/bin/nfqws
     mkdir -p /usr/local/share/zapret/fake
     cp -a /tmp/zapret-build/fake/. /usr/local/share/zapret/fake/
-    test -x /usr/local/bin/nfqws
-    if ldd /usr/local/bin/nfqws 2>&1 | grep -q "not found"; then
-        ldd /usr/local/bin/nfqws
-        exit 1
-    fi
     make -C /tmp/awg-tools-build wg
     install -D -m 0755 /tmp/awg-tools-build/wg /usr/bin/awg
     install -D -m 0755 /tmp/awg-tools-build/wg-quick/linux.bash /usr/bin/awg-quick
     install -d -m 0700 /etc/amnezia/amneziawg
     ln -sf /usr/bin/awg /usr/local/bin/awg
     ln -sf /usr/bin/awg-quick /usr/local/bin/awg-quick
+    apk del .native-build
+    rm -rf /tmp/zapret-build /tmp/awg-tools-build
+    test -x /usr/local/bin/nfqws
+    if ldd /usr/local/bin/nfqws 2>&1 | grep -q "not found"; then
+        ldd /usr/local/bin/nfqws
+        exit 1
+    fi
     /usr/bin/awg --version
     if ldd /usr/bin/awg 2>&1 | grep -qE "not found|ld-linux"; then
         ldd /usr/bin/awg
         exit 1
     fi
-    apk del .native-build
-    rm -rf /tmp/zapret-build /tmp/awg-tools-build
 '
 if [ "${CLEAN_SRC}" -eq 1 ]; then
     rm -rf "${ZAPRET_SRC}" "${AWG_TOOLS_SRC}"
