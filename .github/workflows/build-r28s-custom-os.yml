@@ -132,8 +132,8 @@ jobs:
         if: ${{ inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: r28s-os-v2.0.1-run${{ github.run_number }}
-          name: "R28S-OS v2.0.1 (run #${{ github.run_number }})"
+          tag_name: r28s-os-v2.0.2-run${{ github.run_number }}
+          name: "R28S-OS v2.0.2 (run #${{ github.run_number }})"
           body: |
             Custom lightweight Alpine Linux v3.23 (aarch64) router OS for FriendlyElec NanoPi R28S (1 GB RAM).
             - Default WebUI: http://192.168.10.1 (admin / r28s-admin)

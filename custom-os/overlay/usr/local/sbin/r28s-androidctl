@@ -179,6 +179,7 @@ cmd_status() {
     local route_enabled route_mode route_ips_json
     local wan_online="false"
     local image_cached="false"
+    local disk_free_mb="0"
     local operation="idle"
     local op_message=""
     local log_tail=""
@@ -190,6 +191,10 @@ cmd_status() {
 
     wan_has_default_route && wan_online="true"
     mountpoint -q /sys/fs/cgroup 2>/dev/null && cgroups_mounted="true"
+    disk_free_mb="$(df -Pm /var/lib/docker 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
+    case "${disk_free_mb}" in
+        ''|*[!0-9]*) disk_free_mb="0" ;;
+    esac
     if [ -r "${OP_STATE_FILE}" ]; then
         operation="$(jq -r '.operation // "idle"' "${OP_STATE_FILE}" 2>/dev/null || echo idle)"
         op_message="$(jq -r '.message // ""' "${OP_STATE_FILE}" 2>/dev/null || echo "")"
@@ -197,6 +202,13 @@ cmd_status() {
     if { [ "${operation}" = "pulling" ] || [ "${operation}" = "starting" ]; } && ! op_worker_alive; then
         operation="idle"
         op_message=""
+    fi
+    if [ "${operation}" = "pulling" ] && [ -s "${START_LOG}" ]; then
+        local pull_line
+        pull_line="$(tr '\r' '\n' < "${START_LOG}" 2>/dev/null | grep -E 'Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Digest:|Status:' | tail -n 1 || true)"
+        if [ -n "${pull_line}" ]; then
+            op_message="${op_message} — ${pull_line}"
+        fi
     fi
 
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
@@ -255,6 +267,7 @@ cmd_status() {
         --arg image "${image}" \
         --argjson wan_online "${wan_online}" \
         --argjson image_cached "${image_cached}" \
+        --argjson disk_free_mb "${disk_free_mb}" \
         --arg operation "${operation}" \
         --arg op_message "${op_message}" \
         --arg log_tail "${log_tail}" \
@@ -277,6 +290,7 @@ cmd_status() {
             image: $image,
             wan_online: $wan_online,
             image_cached: $image_cached,
+            disk_free_mb: $disk_free_mb,
             operation: $operation,
             op_message: $op_message,
             log_tail: $log_tail,
@@ -404,6 +418,7 @@ _create_and_boot_container() {
 
 cmd_worker_start() {
     local image="${1:-$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")}"
+    echo "$$" > "${OP_PID_FILE}"
     trap 'rm -f "${OP_PID_FILE}"' EXIT
 
     set_op_state "pulling" "Скачивание образа ${image} (~600–800 МБ)..."
@@ -462,8 +477,17 @@ cmd_start() {
         fi
         set_op_state "pulling" "Скачивание образа ${image} (~600–800 МБ)..."
         printf '[%s] Starting background download & boot for %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
-        start-stop-daemon --start --background --make-pidfile --pidfile "${OP_PID_FILE}" \
-            --exec /usr/local/sbin/r28s-androidctl -- _worker-start "${image}" </dev/null >/dev/null 2>&1
+        rm -f "${OP_PID_FILE}"
+        (
+            exec </dev/null >/dev/null 2>&1
+            for fd in 3 4 5 6 7 8 9; do eval "exec ${fd}>&-" 2>/dev/null || true; done
+            exec setsid /usr/local/sbin/r28s-androidctl _worker-start "${image}"
+        ) &
+        local wp="$!"
+        sleep 0.3
+        if [ ! -s "${OP_PID_FILE}" ] && kill -0 "${wp}" 2>/dev/null; then
+            echo "${wp}" > "${OP_PID_FILE}"
+        fi
         cmd_status
         return 0
     fi
@@ -498,7 +522,30 @@ ensure_android_ready() {
         echo "${msg}" >&2
         exit 1
     fi
-    cmd_start "${image}" >/dev/null 2>&1 || true
+    if op_worker_alive; then
+        local cur_msg=""
+        if [ -r "${OP_STATE_FILE}" ]; then
+            cur_msg="$(jq -r '.message // ""' "${OP_STATE_FILE}" 2>/dev/null || true)"
+        fi
+        echo "${cur_msg:-Образ Android (${image}) уже скачивается в фоне. Дождитесь статуса «ADB: connected (готов)» вверху вкладки.}" >&2
+        exit 1
+    fi
+    local cerr
+    if ! cerr="$(cmd_start "${image}" 2>&1 >/dev/null)"; then
+        printf '%s\n' "${cerr:-Не удалось запустить загрузку образа Android}" >&2
+        exit 1
+    fi
+    if ! op_worker_alive && ! docker image inspect "${image}" >/dev/null 2>&1; then
+        local err_msg=""
+        if [ -r "${OP_STATE_FILE}" ]; then
+            err_msg="$(jq -r '.message // ""' "${OP_STATE_FILE}" 2>/dev/null || true)"
+        fi
+        if [ -z "${err_msg}" ] && [ -r "${START_LOG}" ]; then
+            err_msg="$(tail -n 3 "${START_LOG}" 2>/dev/null || true)"
+        fi
+        echo "${err_msg:-Фоновая загрузка образа Android не запустилась (см. лог вверху вкладки).}" >&2
+        exit 1
+    fi
     echo "Образ Android (${image}) скачивается впервые в фоне (~600–800 МБ). Дождитесь статуса «ADB: connected (готов)» вверху вкладки и нажмите «Установить APK» ещё раз." >&2
     exit 1
 }
@@ -534,7 +581,7 @@ cmd_install_microg() {
     vending_apk="${MICROG_DIR}/com.android.vending.apk"
 
     if [ ! -s "${gms_apk}" ] || [ ! -s "${vending_apk}" ]; then
-        meta="$(curl -fSL --retry 3 --connect-timeout 20 -H 'User-Agent: r28s-os/1.0' \
+        meta="$(curl -fSL --retry 3 --connect-timeout 20 -H 'User-Agent: r28s-os/2.0' \
             'https://api.github.com/repos/microg/GmsCore/releases/latest')"
         gms_url="$(printf '%s' "${meta}" | jq -r '.assets[] | select(.name | test("^com\\.google\\.android\\.gms-[0-9]+\\.apk$")) | .browser_download_url' | head -n1)"
         vending_url="$(printf '%s' "${meta}" | jq -r '.assets[] | select(.name | test("^com\\.android\\.vending-[0-9]+\\.apk$")) | .browser_download_url' | head -n1)"

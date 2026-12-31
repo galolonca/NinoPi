@@ -548,10 +548,16 @@ function renderAndroid(st) {
     : (st.cgroups_mounted === false ? "остановлен (cgroups не смонтированы!)" : "остановлен");
   const dHint = $("and-docker-hint");
   if (dHint) {
-    dHint.textContent = st.docker_running
+    const baseText = st.docker_running
       ? `Docker готов${st.docker_version ? " v" + st.docker_version : ""}${st.cgroups_mounted ? " • cgroups v2 OK" : ""}`
       : `Docker недоступен${st.cgroups_mounted === false ? " (нет cgroups v2)" : ""} — нажмите «Запустить Docker»`;
-    dHint.style.color = st.docker_running ? "#7ae5b1" : "#f5a623";
+    const freeMb = Number(st.disk_free_mb || 0);
+    const diskText = freeMb > 0
+      ? ` • свободно ${freeMb >= 1024 ? (freeMb / 1024).toFixed(1) + " ГБ" : freeMb + " МБ"}`
+      : "";
+    dHint.textContent = baseText + diskText;
+    const lowDisk = freeMb > 0 && freeMb < 1600 && !st.image_cached;
+    dHint.style.color = st.docker_running ? (lowDisk ? "#f5a623" : "#7ae5b1") : "#f5a623";
   }
   $("and-state").textContent = st.container_state;
   $("and-mem").textContent = st.mem_used_mb ? st.mem_used_mb + " МБ" : "0 МБ";
@@ -574,6 +580,7 @@ function renderAndroid(st) {
       banner.style.background = "rgba(59,130,246,.12)";
       banner.style.color = "#93c5fd";
       banner.textContent = st.op_message || (st.operation === "pulling" ? "Скачивание образа Android..." : "Запуск контейнера Android...");
+      if (logWrap) logWrap.open = true;
       androidPollTimer = setTimeout(loadAndroid, 3000);
     } else if (st.operation === "error" && st.op_message) {
       banner.classList.remove("hidden");
