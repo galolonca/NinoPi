@@ -131,7 +131,8 @@ done
 
 # 9. OpenRC runlevel links (resolved inside ${MNT}, never against host!), /etc/network/interfaces, autologin & libbrotlienc
 mnt_exists() {
-    local rel="$1" p="${MNT}/${rel}"
+    local rel="$1"
+    local p="${MNT}/${rel}"
     if [ -L "${p}" ]; then
         local tgt
         tgt="$(readlink "${p}")"
@@ -185,10 +186,22 @@ fi
 
 # 12. Zapret nfqws & native musl awg (ARM64 ELF) + fake payloads present
 NATIVE_ERR=""
-[ -x "${MNT}/usr/local/bin/nfqws" ] && file "${MNT}/usr/local/bin/nfqws" | grep -q 'ARM aarch64' || NATIVE_ERR="${NATIVE_ERR} bad-nfqws"
+if [ -x "${MNT}/usr/local/bin/nfqws" ]; then
+    NFQWS_FILE="$(file "${MNT}/usr/local/bin/nfqws")"
+    [[ "${NFQWS_FILE}" == *"ARM aarch64"* ]] || NATIVE_ERR="${NATIVE_ERR} bad-nfqws"
+else
+    NATIVE_ERR="${NATIVE_ERR} bad-nfqws"
+fi
 [ -s "${MNT}/usr/local/share/zapret/fake/tls_clienthello_www_google_com.bin" ] || NATIVE_ERR="${NATIVE_ERR} missing-fake-tls"
-if [ -x "${MNT}/usr/bin/awg" ] && file "${MNT}/usr/bin/awg" | grep -q 'ARM aarch64'; then
-    file "${MNT}/usr/bin/awg" | grep -qi 'ld-linux' && NATIVE_ERR="${NATIVE_ERR} awg-is-glibc"
+if [ -x "${MNT}/usr/bin/awg" ]; then
+    AWG_FILE="$(file "${MNT}/usr/bin/awg")"
+    if [[ "${AWG_FILE}" == *"ARM aarch64"* ]]; then
+        if [[ "${AWG_FILE,,}" == *"ld-linux"* ]]; then
+            NATIVE_ERR="${NATIVE_ERR} awg-is-glibc"
+        fi
+    else
+        NATIVE_ERR="${NATIVE_ERR} bad-awg"
+    fi
 else
     NATIVE_ERR="${NATIVE_ERR} bad-awg"
 fi
