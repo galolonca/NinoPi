@@ -37,10 +37,10 @@ verify_bundle_tar_zst() {
         log "[WARN] zstd integrity check failed for ${path}"
         return 1
     fi
-    local manifest cfg
-    manifest="$(tar --zstd -xOf "${path}" manifest.json 2>/dev/null || true)"
+    local manifest cfg cfg_json
+    manifest="$(tar --zstd -xOf "${path}" manifest.json 2>/dev/null || tar --zstd -xOf "${path}" ./manifest.json 2>/dev/null || true)"
     [ -n "${manifest}" ] || { log "[WARN] manifest.json missing inside ${path}"; return 1; }
-    cfg="$(printf '%s' "${manifest}" | python3 - "${expected_ref}" <<'PYEOF'
+    cfg="$(printf '%s' "${manifest}" | python3 -c '
 import json, sys
 expected = sys.argv[1]
 alts = {expected, f"docker.io/{expected}", f"docker.io/library/{expected}"}
@@ -54,15 +54,16 @@ cfg = data[0].get("Config") or ""
 if not cfg:
     raise SystemExit("manifest.json missing Config path")
 print(cfg)
-PYEOF
-)" || return 1
-    tar --zstd -xOf "${path}" "${cfg}" 2>/dev/null | python3 - <<'PYEOF' || return 1
+' "${expected_ref}")" || return 1
+    cfg_json="$(tar --zstd -xOf "${path}" "${cfg}" 2>/dev/null || tar --zstd -xOf "${path}" "./${cfg}" 2>/dev/null || true)"
+    [ -n "${cfg_json}" ] || { log "[WARN] image config ${cfg} missing inside ${path}"; return 1; }
+    printf '%s' "${cfg_json}" | python3 -c '
 import json, sys
 meta = json.load(sys.stdin)
 arch = (meta.get("architecture") or "").lower()
 if arch != "arm64":
-    raise SystemExit(f"unexpected image architecture: {arch!r} (expected 'arm64')")
-PYEOF
+    raise SystemExit(f"unexpected image architecture: {arch!r} (expected arm64)")
+' || return 1
 }
 
 verify_apk_zip() {
@@ -145,7 +146,7 @@ else
     fi
     META="$(curl -fSL --retry 3 --connect-timeout 20 "${CURL_HDR[@]}" \
         "https://api.github.com/repos/microg/GmsCore/releases/latest")"
-    read -r GMS_URL VENDING_URL < <(printf '%s' "${META}" | python3 - <<'PYEOF'
+    read -r GMS_URL VENDING_URL < <(printf '%s' "${META}" | python3 -c '
 import json, re, sys
 data = json.load(sys.stdin)
 gms = vending = ""
@@ -159,8 +160,7 @@ for a in data.get("assets") or []:
 if not gms or not vending:
     raise SystemExit(f"Could not resolve microG APK URLs (gms={bool(gms)}, vending={bool(vending)})")
 print(gms, vending)
-PYEOF
-)
+')
     curl -fSL --retry 3 --connect-timeout 30 -o "${GMS_APK}.tmp" "${GMS_URL}"
     verify_apk_zip "${GMS_APK}.tmp" || die "Downloaded GmsCore APK failed ZIP verification"
     mv -f "${GMS_APK}.tmp" "${GMS_APK}"
