@@ -5,6 +5,63 @@ set -euo pipefail
 mkdir -p /var/log/r28s /var/lib/docker /run/containerd
 
 FALLBACK_PID="/run/r28s-dockerd.pid"
+MANUAL_STOP_FILE="/run/r28s-docker.manual-stop"
+ENSURE_LOCK_DIR="/run/r28s-docker-ensure.lock"
+
+write_default_daemon_json() {
+    mkdir -p /etc/docker
+    cat > /etc/docker/daemon.json <<'EOF'
+{
+  "storage-driver": "overlay2",
+  "firewall-backend": "iptables",
+  "iptables": true,
+  "ip6tables": false,
+  "ipv6": false,
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "5m",
+    "max-file": "2"
+  },
+  "default-address-pools": [
+    { "base": "172.24.0.0/16", "size": 24 }
+  ]
+}
+EOF
+}
+
+heal_stale_state() {
+    if docker info >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ ! -s /etc/docker/daemon.json ] || ! jq empty /etc/docker/daemon.json >/dev/null 2>&1; then
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Repairing missing/invalid /etc/docker/daemon.json..." >>/var/log/r28s/docker-ctl.log
+        write_default_daemon_json
+    fi
+    local m
+    for m in overlay br_netfilter nf_nat xt_MASQUERADE xt_conntrack iptable_nat iptable_filter; do
+        modprobe "${m}" 2>/dev/null || true
+    done
+    local pf pid
+    for pf in /var/run/docker.pid /run/docker.pid; do
+        if [ -f "${pf}" ]; then
+            pid="$(cat "${pf}" 2>/dev/null || true)"
+            case "${pid}" in
+                ''|*[!0-9]*) rm -f "${pf}" ;;
+                *)
+                    if ! kill -0 "${pid}" 2>/dev/null || ! tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q dockerd; then
+                        rm -f "${pf}"
+                    fi
+                    ;;
+            esac
+        fi
+    done
+    if ! pgrep -x dockerd >/dev/null 2>&1 && [ -S /var/run/docker.sock ]; then
+        rm -f /var/run/docker.sock
+    fi
+    if ! pgrep -x containerd >/dev/null 2>&1; then
+        rm -f /run/containerd/containerd.pid /run/containerd/containerd.sock
+    fi
+}
 
 ensure_runtime() {
     mkdir -p /sys /sys/fs/cgroup /dev/binderfs /var/lib/docker /run/containerd
@@ -46,6 +103,7 @@ cmd_status() {
     local dockerd_installed="false"
     local running="false"
     local autostart="false"
+    local auto_heal="false"
     local sysfs_mounted="false"
     local cgroups_mounted="false"
     local containerd_running="false"
@@ -67,6 +125,7 @@ cmd_status() {
     fi
     if rc-update show default 2>/dev/null | grep -qw docker; then
         autostart="true"
+        [ ! -f "${MANUAL_STOP_FILE}" ] && auto_heal="true"
     fi
 
     if [ "${docker_installed}" = "true" ] && docker info >/dev/null 2>&1; then
@@ -94,6 +153,7 @@ cmd_status() {
         --argjson dockerd_installed "${dockerd_installed}" \
         --argjson running "${running}" \
         --argjson autostart "${autostart}" \
+        --argjson auto_heal "${auto_heal}" \
         --argjson sysfs_mounted "${sysfs_mounted}" \
         --argjson cgroups_mounted "${cgroups_mounted}" \
         --argjson containerd_running "${containerd_running}" \
@@ -110,6 +170,7 @@ cmd_status() {
             dockerd_installed: $dockerd_installed,
             running: $running,
             autostart: $autostart,
+            auto_heal: $auto_heal,
             sysfs_mounted: $sysfs_mounted,
             cgroups_mounted: $cgroups_mounted,
             containerd_running: $containerd_running,
@@ -169,9 +230,13 @@ start_containerd() {
     if ! wait_socket /run/containerd/containerd.sock 10; then
         if [ -x /usr/bin/containerd ]; then
             echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Fallback starting containerd directly..." >>/var/log/r28s/docker-ctl.log
-            start-stop-daemon --start --background --make-pidfile --pidfile /run/r28s-containerd.pid \
-                --stdout /var/log/containerd.log --stderr /var/log/containerd.log \
-                --exec /usr/bin/containerd </dev/null >/dev/null 2>&1 || true
+            (
+                exec </dev/null >/dev/null 2>&1
+                for fd in 3 4 5 6 7 8 9; do eval "exec ${fd}>&-" 2>/dev/null || true; done
+                start-stop-daemon --start --background --make-pidfile --pidfile /run/r28s-containerd.pid \
+                    --stdout /var/log/containerd.log --stderr /var/log/containerd.log \
+                    --exec /usr/bin/containerd
+            ) || true
             wait_socket /run/containerd/containerd.sock 10 || true
         fi
     fi
@@ -182,15 +247,21 @@ start_dockerd_fallback() {
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Fallback starting dockerd directly..." >>/var/log/r28s/docker-ctl.log
     local extra=()
     [ -S /run/containerd/containerd.sock ] && extra+=( --containerd=/run/containerd/containerd.sock )
-    start-stop-daemon --start --background --make-pidfile --pidfile "${FALLBACK_PID}" \
-        --stdout /var/log/docker.log --stderr /var/log/docker.log \
-        --exec /usr/bin/dockerd -- --config-file /etc/docker/daemon.json "${extra[@]}" </dev/null >/dev/null 2>&1 || true
+    (
+        exec </dev/null >/dev/null 2>&1
+        for fd in 3 4 5 6 7 8 9; do eval "exec ${fd}>&-" 2>/dev/null || true; done
+        start-stop-daemon --start --background --make-pidfile --pidfile "${FALLBACK_PID}" \
+            --stdout /var/log/docker.log --stderr /var/log/docker.log \
+            --exec /usr/bin/dockerd -- --config-file /etc/docker/daemon.json "${extra[@]}"
+    ) || true
     wait_docker_ready
 }
 
 cmd_start() {
-    command -v docker >/dev/null 2>&1 || fail_with_diag "docker binary not installed"
-    [ -x /usr/bin/dockerd ] || fail_with_diag "dockerd binary not installed"
+    command -v docker >/dev/null 2>&1 || fail_with_diag "Служба контейнеров (docker) не установлена"
+    [ -x /usr/bin/dockerd ] || fail_with_diag "Служба контейнеров (dockerd) не установлена"
+    rm -f "${MANUAL_STOP_FILE}"
+    heal_stale_state
     ensure_runtime
     start_containerd
 
@@ -204,13 +275,77 @@ cmd_start() {
         } >>/var/log/r28s/docker-ctl.log 2>&1
 
         if ! wait_docker_ready; then
-            start_dockerd_fallback || fail_with_diag "Docker daemon failed to start (check sysfs/cgroups/containerd/iptables logs below)"
+            if ! start_dockerd_fallback; then
+                if [ -r /var/log/docker.log ] && tail -n 30 /var/log/docker.log 2>/dev/null | grep -qiE 'local-kv\.db|bolt'; then
+                    if [ -f /var/lib/docker/network/files/local-kv.db ]; then
+                        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Rotating corrupt local-kv.db and retrying dockerd..." >>/var/log/r28s/docker-ctl.log
+                        mv -f /var/lib/docker/network/files/local-kv.db /var/lib/docker/network/files/local-kv.db.corrupt 2>/dev/null || true
+                    fi
+                    start_dockerd_fallback || fail_with_diag "Не удалось автоматически запустить Docker (подробности в логе ниже)"
+                else
+                    fail_with_diag "Не удалось автоматически запустить Docker (подробности в логе ниже)"
+                fi
+            fi
         fi
     fi
     cmd_status
 }
 
+cmd_ensure() {
+    local quiet=0
+    [ "${1:-}" = "--quiet" ] && quiet=1
+    if docker info >/dev/null 2>&1; then
+        rm -f "${MANUAL_STOP_FILE}"
+        [ "${quiet}" -eq 1 ] || cmd_status
+        return 0
+    fi
+
+    local waited=0
+    while ! mkdir "${ENSURE_LOCK_DIR}" 2>/dev/null; do
+        local lpid=""
+        [ -r "${ENSURE_LOCK_DIR}/pid" ] && lpid="$(cat "${ENSURE_LOCK_DIR}/pid" 2>/dev/null || true)"
+        case "${lpid}" in
+            ''|*[!0-9]*)
+                rm -rf "${ENSURE_LOCK_DIR}" 2>/dev/null || true
+                continue
+                ;;
+            *)
+                if ! kill -0 "${lpid}" 2>/dev/null; then
+                    rm -rf "${ENSURE_LOCK_DIR}" 2>/dev/null || true
+                    continue
+                fi
+                ;;
+        esac
+        if docker info >/dev/null 2>&1; then
+            [ "${quiet}" -eq 1 ] || cmd_status
+            return 0
+        fi
+        waited=$((waited + 1))
+        if [ "${waited}" -ge 45 ]; then
+            echo "Тайм-аут ожидания запуска Docker" >&2
+            return 1
+        fi
+        sleep 1
+    done
+    echo "$$" > "${ENSURE_LOCK_DIR}/pid"
+    trap 'rm -rf "${ENSURE_LOCK_DIR}"' RETURN EXIT
+
+    if docker info >/dev/null 2>&1; then
+        rm -f "${MANUAL_STOP_FILE}"
+        [ "${quiet}" -eq 1 ] || cmd_status
+        return 0
+    fi
+
+    local cerr=""
+    if ! cerr="$(cmd_start 2>&1 >/dev/null)"; then
+        printf '%s\n' "${cerr:-Не удалось автоматически запустить Docker}" >&2
+        return 1
+    fi
+    [ "${quiet}" -eq 1 ] || cmd_status
+}
+
 cmd_stop() {
+    touch "${MANUAL_STOP_FILE}"
     if command -v rc-service >/dev/null 2>&1; then
         rc-service docker stop >>/var/log/r28s/docker-ctl.log 2>&1 || true
     fi
@@ -252,13 +387,14 @@ CMD="${1:-status}"
 case "${CMD}" in
     status)        cmd_status ;;
     start)         cmd_start ;;
+    ensure)        cmd_ensure "${2:-}" ;;
     stop)          cmd_stop ;;
     restart)       cmd_restart ;;
     autostart-on)  cmd_autostart on ;;
     autostart-off) cmd_autostart off ;;
     prune)         cmd_prune ;;
     *)
-        echo "Usage: $0 {status|start|stop|restart|autostart-on|autostart-off|prune}" >&2
+        echo "Usage: $0 {status|start|ensure|stop|restart|autostart-on|autostart-off|prune}" >&2
         exit 1
         ;;
 esac

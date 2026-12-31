@@ -1,0 +1,46 @@
+#!/bin/sh
+# Background loop invoked by OpenRC r28s-docker-auto service.
+# Keeps Docker healthy (unless manually stopped) and preloads the baked offline
+# Android (Redroid) image into Docker once after first boot.
+
+MANUAL_STOP="/run/r28s-docker.manual-stop"
+BUNDLE_TAR="/var/lib/r28s/images/redroid-11.0.0.tar.zst"
+BUNDLE_REF="/var/lib/r28s/images/image-ref.txt"
+DEFAULT_REF="redroid/redroid:11.0.0-latest"
+
+sleep 4
+fail_count=0
+
+while true; do
+    if [ ! -f "${MANUAL_STOP}" ] && rc-update show default 2>/dev/null | grep -qw docker; then
+        if ! docker info >/dev/null 2>&1; then
+            if /usr/local/sbin/r28s-dockerctl ensure --quiet >/dev/null 2>&1; then
+                fail_count=0
+            else
+                fail_count=$((fail_count + 1))
+                case "${fail_count}" in
+                    1) sleep 30 ;;
+                    2) sleep 60 ;;
+                    3) sleep 120 ;;
+                    *) sleep 300 ;;
+                esac
+                continue
+            fi
+        else
+            fail_count=0
+        fi
+    fi
+
+    if docker info >/dev/null 2>&1 && [ -s "${BUNDLE_TAR}" ]; then
+        ref="${DEFAULT_REF}"
+        if [ -r "${BUNDLE_REF}" ]; then
+            r="$(tr -d '\r\n ' < "${BUNDLE_REF}" 2>/dev/null || true)"
+            [ -n "${r}" ] && ref="${r}"
+        fi
+        if ! docker image inspect "${ref}" >/dev/null 2>&1; then
+            /usr/local/sbin/r28s-androidctl preload-bundled >/dev/null 2>&1 || true
+        fi
+    fi
+
+    sleep 30
+done

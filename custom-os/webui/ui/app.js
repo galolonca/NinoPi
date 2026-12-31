@@ -176,6 +176,8 @@ function showApp() {
 function switchTab(tab) {
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + tab));
+  const contentEl = document.querySelector("#app-view > main.content");
+  if (contentEl) contentEl.scrollTop = 0;
   if (tab === "dash") loadDash();
   if (tab === "android") { loadAndroid(); loadDocker(); }
   if (tab === "vpn") { loadVPNClient(); loadNativeVPN(); }
@@ -543,27 +545,35 @@ async function loadDash() {
 
 /* ==================== ANDROID APK SANDBOX ==================== */
 function renderAndroid(st) {
-  $("and-docker").textContent = st.docker_running
-    ? `запущен${st.docker_version ? " (v" + st.docker_version + ")" : ""}`
-    : (st.cgroups_mounted === false ? "остановлен (cgroups не смонтированы!)" : "остановлен");
+  $("and-docker").textContent = st.docker_running ? "готов (авто)" : "запустится автоматически";
+  const imgStateEl = $("and-img-state");
+  if (imgStateEl) {
+    imgStateEl.textContent = st.image_cached
+      ? "готов в Docker (офлайн)"
+      : (st.image_bundled ? "встроен в прошивку (офлайн)" : "не загружен");
+  }
   const dHint = $("and-docker-hint");
   if (dHint) {
-    const baseText = st.docker_running
-      ? `Docker готов${st.docker_version ? " v" + st.docker_version : ""}${st.cgroups_mounted ? " • cgroups v2 OK" : ""}`
-      : `Docker недоступен${st.cgroups_mounted === false ? " (нет cgroups v2)" : ""} — нажмите «Запустить Docker»`;
+    const autoTxt = st.docker_running
+      ? `Docker готов автоматически${st.docker_version ? " (v" + st.docker_version + ")" : ""}`
+      : "Docker запустится автоматически при старте Android или установке APK";
+    const imgTxt = st.image_cached
+      ? " • образ готов офлайн"
+      : (st.image_bundled ? " • встроенный образ готов к офлайн-распаковке" : " • образ не встроен");
+    const mgTxt = st.microg_bundled ? " • microG офлайн" : "";
     const freeMb = Number(st.disk_free_mb || 0);
     const diskText = freeMb > 0
       ? ` • свободно ${freeMb >= 1024 ? (freeMb / 1024).toFixed(1) + " ГБ" : freeMb + " МБ"}`
       : "";
-    dHint.textContent = baseText + diskText;
-    const lowDisk = freeMb > 0 && freeMb < 1600 && !st.image_cached;
-    dHint.style.color = st.docker_running ? (lowDisk ? "#f5a623" : "#7ae5b1") : "#f5a623";
+    dHint.textContent = autoTxt + imgTxt + mgTxt + diskText;
+    const lowDisk = freeMb > 0 && freeMb < 1500 && !st.image_cached;
+    dHint.style.color = lowDisk ? "#f5a623" : (st.docker_running ? "#7ae5b1" : "var(--muted)");
   }
   $("and-state").textContent = st.container_state;
   $("and-mem").textContent = st.mem_used_mb ? st.mem_used_mb + " МБ" : "0 МБ";
   $("and-adb").textContent = st.adb_state + (st.boot_completed ? " (готов)" : "");
   $("and-tun").textContent = st.tun_if || "нет (VPN не активен)";
-  $("and-microg").textContent = (st.microg_installed ? "установлен" : "нет") + " / " + (st.signature_spoofing || "—");
+  $("and-microg").textContent = (st.microg_installed ? "установлен" : (st.microg_bundled ? "встроен (офлайн)" : "нет")) + " / " + (st.signature_spoofing || "—");
   const imgInput = $("and-image");
   if (imgInput && st.image && (!imgInput.value || document.activeElement !== imgInput)) {
     imgInput.value = st.image;
@@ -574,12 +584,12 @@ function renderAndroid(st) {
   if (logEl) logEl.textContent = st.log_tail || "Логов пока нет";
   if (androidPollTimer) { clearTimeout(androidPollTimer); androidPollTimer = null; }
   if (banner) {
-    if (st.operation === "pulling" || st.operation === "starting") {
+    if (st.operation === "loading" || st.operation === "pulling" || st.operation === "starting") {
       banner.classList.remove("hidden");
       banner.style.borderColor = "#3b82f6";
       banner.style.background = "rgba(59,130,246,.12)";
       banner.style.color = "#93c5fd";
-      banner.textContent = st.op_message || (st.operation === "pulling" ? "Скачивание образа Android..." : "Запуск контейнера Android...");
+      banner.textContent = st.op_message || (st.operation === "loading" ? "Подготовка встроенного образа Android (офлайн)..." : (st.operation === "pulling" ? "Скачивание образа Android..." : "Запуск контейнера Android..."));
       if (logWrap) logWrap.open = true;
       androidPollTimer = setTimeout(loadAndroid, 3000);
     } else if (st.operation === "error" && st.op_message) {
@@ -589,12 +599,12 @@ function renderAndroid(st) {
       banner.style.color = "#fca5a5";
       banner.textContent = st.op_message;
       if (logWrap) logWrap.open = true;
-    } else if (!st.image_cached && st.wan_online === false) {
+    } else if (!st.image_cached && !st.image_bundled && st.wan_online === false) {
       banner.classList.remove("hidden");
       banner.style.borderColor = "#f59e0b";
       banner.style.background = "rgba(245,158,11,.12)";
       banner.style.color = "#fcd34d";
-      banner.textContent = "Нет интернета на WAN — подключите кабель интернета в порт WAN, чтобы скачать образ Android при первом запуске.";
+      banner.textContent = "Нет интернета на WAN — подключите кабель интернета в порт WAN, чтобы скачать пользовательский образ Android, или верните встроенный образ redroid/redroid:11.0.0-latest.";
     } else {
       banner.classList.add("hidden");
       banner.textContent = "";
@@ -1350,16 +1360,9 @@ function renderDocker(d) {
     badge.className = "badge " + (d.running ? "ok" : "");
   }
   if (meta) {
-    meta.textContent = `sysfs: ${d.sysfs_mounted === false ? "НЕТ" : "OK"} • cgroups v2: ${d.cgroups_mounted ? "OK" : "НЕТ"} • containerd: ${d.containerd_running ? "OK" : "выкл."} • драйвер: ${d.storage_driver || "overlay2"} • контейнеров: ${d.containers_running || 0}/${d.containers_total || 0} • образов: ${d.images_count || 0}${d.disk_usage ? " • " + d.disk_usage : ""}`;
+    meta.textContent = `sysfs: ${d.sysfs_mounted === false ? "НЕТ" : "OK"} • cgroups v2: ${d.cgroups_mounted ? "OK" : "НЕТ"} • containerd: ${d.containerd_running ? "OK" : "выкл."}${d.auto_heal ? " • автовосстановление: вкл" : ""} • драйвер: ${d.storage_driver || "overlay2"} • контейнеров: ${d.containers_running || 0}/${d.containers_total || 0} • образов: ${d.images_count || 0}${d.disk_usage ? " • " + d.disk_usage : ""}`;
   }
   if (auto) auto.checked = !!d.autostart;
-  const dHint = $("and-docker-hint");
-  if (dHint) {
-    dHint.textContent = d.running
-      ? `Docker готов${d.version ? " v" + d.version : ""}${d.cgroups_mounted ? " • cgroups v2 OK" : ""}`
-      : `Docker остановлен${d.cgroups_mounted ? "" : " (нет cgroups v2)"} — нажмите «Запустить Docker»`;
-    dHint.style.color = d.running ? "#7ae5b1" : "#f5a623";
-  }
   if (tb) {
     const cs = Array.isArray(d.containers) ? d.containers : [];
     tb.innerHTML = cs.length
@@ -2214,7 +2217,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
       const st = await api("/api/android/action", { method: "POST", body });
       renderAndroid(st);
-      if (st.operation === "pulling") toast("Скачивание образа Android запущено в фоне...");
+      if (st.operation === "loading") toast("Подготовка встроенного образа Android (офлайн)...");
+      else if (st.operation === "pulling") toast("Скачивание образа Android запущено в фоне...");
       else if (st.operation === "error" && st.op_message) toast(st.op_message, true);
       else toast("Готово: " + action);
     } catch (e) {
@@ -2511,11 +2515,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Docker daemon controls (System & Android APK tabs)
   if ($("btn-dk-refresh")) $("btn-dk-refresh").onclick = loadDocker;
+  if ($("btn-dk-heal")) $("btn-dk-heal").onclick = () => runDockerAction("ensure", "авто-проверка и запуск");
   if ($("btn-dk-start")) $("btn-dk-start").onclick = () => runDockerAction("start", "запуск");
   if ($("btn-dk-stop")) $("btn-dk-stop").onclick = () => runDockerAction("stop", "остановка");
   if ($("btn-dk-restart")) $("btn-dk-restart").onclick = () => runDockerAction("restart", "перезапуск");
   if ($("btn-dk-prune")) $("btn-dk-prune").onclick = () => { if (confirm("Удалить неиспользуемые образы и контейнеры Docker?")) runDockerAction("prune", "очистка кеша"); };
   if ($("dk-autostart")) $("dk-autostart").onchange = () => runDockerAction($("dk-autostart").checked ? "autostart-on" : "autostart-off", "автозапуск");
+  if ($("btn-and-docker-heal")) $("btn-and-docker-heal").onclick = () => runDockerAction("ensure", "авто-проверка и запуск");
   if ($("btn-and-docker-start")) $("btn-and-docker-start").onclick = () => runDockerAction("start", "запуск");
   if ($("btn-and-docker-restart")) $("btn-and-docker-restart").onclick = () => runDockerAction("restart", "перезапуск");
 

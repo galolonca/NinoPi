@@ -34,11 +34,29 @@ log "=== [4/5] Building ${OS_NAME} ${OS_VER} Alpine ${ALPINE_BRANCH} aarch64 roo
 UB_ART="${COS_ART_DIR}/uboot"
 K_ART="${COS_ART_DIR}/kernel"
 W_ART="${COS_ART_DIR}/webui"
+ANDROID_ART="${COS_ART_DIR}/android"
+ANDROID_BUNDLE="${ANDROID_ART}/redroid-11.0.0.tar.zst"
 
 [ -s "${UB_ART}/u-boot-rockchip.bin" ] || die "Missing ${UB_ART}/u-boot-rockchip.bin (run 01-build-uboot.sh)"
 [ -s "${K_ART}/boot/Image" ] || die "Missing ${K_ART}/boot/Image (run 02-build-kernel.sh)"
 [ -s "${K_ART}/boot/dtbs/rockchip/rk3528-nanopi-r28s.dtb" ] || die "Missing R28S DTB"
 [ -s "${W_ART}/r28s-webui" ] || die "Missing ${W_ART}/r28s-webui (run 03-build-webui.sh)"
+
+EFF_IMG_SIZE_MIB="${IMG_SIZE_MIB}"
+if [ "${BUNDLE_ANDROID}" = "1" ]; then
+    [ -s "${ANDROID_BUNDLE}" ] || die "Missing offline Android bundle ${ANDROID_BUNDLE} (run 02b-fetch-android-bundle.sh or set BUNDLE_ANDROID=0)"
+    BUNDLE_MIB="$(( ( $(stat -c '%s' "${ANDROID_BUNDLE}") + 1048575 ) / 1048576 ))"
+    MICROG_MIB=32
+    if [ -d "${ANDROID_ART}/microg" ]; then
+        MICROG_MIB="$(du -sm "${ANDROID_ART}/microg" | awk '{print $1}')"
+        case "${MICROG_MIB}" in ''|*[!0-9]*) MICROG_MIB=32 ;; esac
+    fi
+    NEED_MIB="$(( 1600 + BUNDLE_MIB + MICROG_MIB + 256 ))"
+    if [ "${EFF_IMG_SIZE_MIB}" -lt "${NEED_MIB}" ]; then
+        EFF_IMG_SIZE_MIB="${NEED_MIB}"
+    fi
+    log "Offline Android bundle detected (${BUNDLE_MIB} MiB + microG ${MICROG_MIB} MiB); raw image size: ${EFF_IMG_SIZE_MIB} MiB"
+fi
 
 ACTUAL_KREL="$(cat "${K_ART}/kernelrelease.txt")"
 [ -d "${K_ART}/modules/lib/modules/${ACTUAL_KREL}" ] || die "Missing kernel modules dir for ${ACTUAL_KREL}"
@@ -76,7 +94,7 @@ ALPINE_TAR="$(find_or_fetch "${ALPINE_FILE}" "${ALPINE_SHA256}" "${ALPINE_MIRROR
 mkdir -p "$(dirname "${OUT_IMG}")"
 TMP_IMG="${OUT_IMG}.building"
 rm -f "${TMP_IMG}"
-truncate -s "${IMG_SIZE_MIB}M" "${TMP_IMG}"
+truncate -s "${EFF_IMG_SIZE_MIB}M" "${TMP_IMG}"
 
 # Partition MBR: leave 16 MiB gap at start (sector 32768) for U-Boot @ 32 KiB
 P1_START=32768
@@ -179,7 +197,7 @@ chroot "${MNT}" /sbin/apk add --no-cache \
     ethtool bridge-utils ppp ppp-pppoe vlan iputils \
     dnsmasq hostapd wpa_supplicant iw wireless-regdb \
     wireguard-tools openvpn strongswan stunnel tor sing-box \
-    docker docker-cli docker-openrc containerd containerd-openrc runc android-tools squashfs-tools fuse3 zram-init \
+    docker docker-cli docker-openrc containerd containerd-openrc runc android-tools squashfs-tools fuse3 zram-init zstd \
     util-linux e2fsprogs e2fsprogs-extra dosfstools exfatprogs parted sfdisk lsblk gptfdisk \
     usbutils usb-modeswitch i2c-tools pciutils \
     htop iftop iotop iptraf-ng tcpdump mtr iperf3 nmap fping whois bind-tools \
@@ -261,10 +279,29 @@ cp -af "${COS_DIR}/overlay/." "${MNT}/"
 chmod 0755 "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*
 cp -f "${K_ART}/oot-modules.txt" "${MNT}/etc/r28s/oot-modules.txt"
 
+# Embed offline Android (Redroid 11) bundle & microG APKs directly inside image
+if [ "${BUNDLE_ANDROID}" = "1" ]; then
+    log "Embedding offline Android image & microG APKs into rootfs ..."
+    mkdir -p "${MNT}/var/lib/r28s/images" "${MNT}/var/lib/r28s/microg"
+    cp -f "${ANDROID_BUNDLE}" "${MNT}/var/lib/r28s/images/redroid-11.0.0.tar.zst"
+    if [ -s "${ANDROID_ART}/image-ref.txt" ]; then
+        cp -f "${ANDROID_ART}/image-ref.txt" "${MNT}/var/lib/r28s/images/image-ref.txt"
+    else
+        printf '%s\n' "${ANDROID_DEFAULT_IMAGE}" > "${MNT}/var/lib/r28s/images/image-ref.txt"
+    fi
+    if [ -s "${ANDROID_ART}/microg/com.google.android.gms.apk" ]; then
+        cp -f "${ANDROID_ART}/microg/com.google.android.gms.apk" "${MNT}/var/lib/r28s/microg/"
+    fi
+    if [ -s "${ANDROID_ART}/microg/com.android.vending.apk" ]; then
+        cp -f "${ANDROID_ART}/microg/com.android.vending.apk" "${MNT}/var/lib/r28s/microg/"
+    fi
+    chmod 0644 "${MNT}/var/lib/r28s/images/"* "${MNT}/var/lib/r28s/microg/"* 2>/dev/null || true
+fi
+
 # Create Desktop OS folders & welcome note
 mkdir -p "${MNT}/root/Desktop" "${MNT}/mnt/usb"
-cat > "${MNT}/root/Desktop/Добро_пожаловать.txt" <<'WELCOMEEOF'
-Добро пожаловать в R28S-OS v2.0.0 (NanoPi R28S)!
+cat > "${MNT}/root/Desktop/Добро_пожаловать.txt" <<WELCOMEEOF
+Добро пожаловать в R28S-OS v${OS_VER} (NanoPi R28S)!
 
 Это папка вашего рабочего стола: /root/Desktop
 Сюда можно сохранять файлы, папки и ярлыки (.r28s.json).
@@ -415,7 +452,7 @@ done
 for svc in localmount hwclock modules sysctl hostname bootmisc networking r28s-zram r28s-firstboot r28s-network r28s-firewall; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot
 done
-for svc in sshd chronyd dnsmasq containerd docker r28s-webui r28s-vpn r28s-zapret r28s-vpn-watch; do
+for svc in sshd chronyd dnsmasq containerd docker r28s-webui r28s-docker-auto r28s-vpn r28s-zapret r28s-vpn-watch; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" default
 done
 

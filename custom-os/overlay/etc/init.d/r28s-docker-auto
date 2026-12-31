@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+# Background self-healing Docker & offline Android bundle preload watchdog
+
+description="R28S-OS Docker auto-heal and offline Android image preloader"
+
+supervisor=supervise-daemon
+command="/usr/local/sbin/r28s-docker-auto-loop"
+pidfile="/run/r28s-docker-auto.pid"
+output_log="/var/log/r28s/docker-auto.log"
+error_log="/var/log/r28s/docker-auto.err"
+
+depend() {
+    need localmount r28s-firstboot r28s-network r28s-firewall
+    after r28s-zram containerd docker r28s-webui
+}

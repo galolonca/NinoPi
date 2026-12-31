@@ -573,7 +573,7 @@ func (s *Server) handleDockerAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "start", "stop", "restart", "autostart-on", "autostart-off", "prune":
+	case "start", "stop", "restart", "ensure", "autostart-on", "autostart-off", "prune":
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid docker action"})
 		return
@@ -668,7 +668,7 @@ func (s *Server) handleAndroidAPKUpload(w http.ResponseWriter, r *http.Request) 
 	}
 	tmpFile.Close()
 
-	out, err := runCmd(3*time.Minute, "/usr/local/sbin/r28s-androidctl", "install-apk", tmpPath)
+	out, err := runCmd(5*time.Minute, "/usr/local/sbin/r28s-androidctl", "install-apk", tmpPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
 		return
@@ -690,16 +690,18 @@ func (s *Server) handleAndroidApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cmdArg string
+	timeout := 30 * time.Second
 	switch req.Action {
 	case "launch":
 		cmdArg = "launch-apk"
+		timeout = 3 * time.Minute
 	case "uninstall":
 		cmdArg = "uninstall-apk"
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid action"})
 		return
 	}
-	out, err := runCmd(30*time.Second, "/usr/local/sbin/r28s-androidctl", cmdArg, req.Package)
+	out, err := runCmd(timeout, "/usr/local/sbin/r28s-androidctl", cmdArg, req.Package)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
 		return

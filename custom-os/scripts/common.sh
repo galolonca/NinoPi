@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "${COS_DIR}/.." && pwd)"
 source "${REPO_ROOT}/scripts/common.sh"
 
 readonly OS_NAME="r28s-os"
-readonly OS_VER="2.0.2"
+readonly OS_VER="2.1.0"
 readonly OS_KVER_SUFFIX="-r28s"
 readonly OS_KVER="${KVER_NUM}${OS_KVER_SUFFIX}"
 readonly ALPINE_BRANCH="v3.23"
@@ -26,6 +26,7 @@ readonly IMG_SIZE_MIB="${IMG_SIZE_MIB:-1600}"
 readonly BOOT_PART_MIB=128
 readonly ROOT_PARTUUID="28520000-02"
 readonly DEFAULT_OS_IMG_NAME="${OS_NAME}-${OS_VER}-nanopi-r28s-aarch64.img"
+readonly ANDROID_DEFAULT_IMAGE="redroid/redroid:11.0.0-latest"
 
 # Auto-detect native ARM64 vs x86_64 cross-compile
 HOST_ARCH="$(uname -m)"
@@ -51,6 +52,7 @@ OUT_DIR="${COS_OUT_DIR}"
 
 BUILD_AMNEZIAWG="${BUILD_AMNEZIAWG:-1}"
 BUILD_AIC8800="${BUILD_AIC8800:-1}"
+BUNDLE_ANDROID="${BUNDLE_ANDROID:-1}"
 CLEAN_SRC="${CLEAN_SRC:-0}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 

@@ -1,4 +1,4 @@
-# R28S-OS v2.0.2 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
+# R28S-OS v2.1.0 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
 
 Лёгкая собственная Linux-система на базе **Alpine Linux v3.23 (`aarch64`)**, облегчённого ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`**, единой веб-панели на **Go 1.25 (`r28s-webui`)**, нативного **Zapret (`nfqws v72.13`)** и песочницы **Android APK (`Redroid` + `microG`)**.
 
@@ -12,17 +12,19 @@
   - автовыбор `urltest`, параллельный `ping-all`, **Kill Switch**, выборочный роутинг по устройствам LAN (*Per-Device Split Tunneling*), GeoSite/GeoIP пресеты, живой мониторинг RX/TX, проверка внешнего IP и автозапуск (`r28s-vpn`).
 - **Фильтры рекламы для VPN:** вкладка с `.srs`-наборами (`Ads`, `AdGuard`, `Telemetry`, `Windows Spy`, `Porn`, `Social`), резервными правилами и интеграцией с `dnsmasq` для WireGuard / AmneziaWG / OpenVPN.
 - **Нативный Zapret (`nfqws v72.13`):** собирается под musl с fake-пакетами (`/usr/local/share/zapret/fake`), управляется из WebUI (запуск/остановка/перезапуск/логи), автозапуск `r28s-zapret` и таблица `nftables` (`queue num 200 bypass`).
-- **APK / Android VPN Sandbox (`Redroid` + `microG` + Docker):**
-  - Docker на чистом **`cgroups v2`** (`cgroup_no_v1=all`, единый `containerd`, `firewall-backend: iptables`, `ip6tables: false`);
-  - запуск контейнера `redroid/redroid:11.0.0-latest` по требованию или автоматически при установке/запуске APK (в выключенном состоянии ест 0 МБ ОЗУ; `androidboot.use_memfd=true`, фоновая загрузка с проверкой WAN/диска, логами и полем зеркала Docker Hub);
-  - установка **`microG` (GmsCore + FakeStore Companion)** в 1 клик;
+- **APK / Android VPN Sandbox (`Redroid` + `microG` + авто-Docker) — офлайн из коробки (v2.1.0):**
+  - встроенный офлайн-образ `redroid/redroid:11.0.0-latest` (`tar.zst`) и `microG` (`GmsCore` + `FakeStore`) прямо в прошивке — не требуют WAN, Docker Hub или GitHub (работает при белых списках; отключается флагом `bundle_android` в Actions);
+  - автоматический самовосстанавливающийся Docker на чистом **`cgroups v2`** (`r28s-docker-auto` + `r28s-dockerctl ensure`: ремонт `daemon.json`, stale PID/сокетов, модулей ядра, `local-kv.db` и фоновый импорт встроенного образа после старта);
+  - запуск контейнера по требованию или автоматически при установке/запуске APK (в выключенном состоянии ест 0 МБ ОЗУ; `androidboot.use_memfd=true`, ручные настройки образа и Docker убраны в «Расширенные настройки»);
+  - установка **`microG`** в 1 клик (офлайн);
   - загрузка `.apk` перетаскиванием в браузер, список установленных приложений (Открыть / Удалить);
   - лёгкий встроенный экран Android в браузере (клики, свайпы, ввод текста, кнопки Назад/Домой/Окна);
   - автоперехват `tun0` и переключатель **«Пускать трафик домашней сети через Android VPN»** (вся сеть или выбранные IP).
 - **Wi-Fi 6 из коробки, интерактивная схема и USB-хабы:**
   - точка доступа **`R28S-Router`** / **`r28s123456`** (2.4 GHz, 802.11n, 20 MHz, канал 6, WPA2-PSK, `hostapd 2.11`);
   - интерактивная SVG-схема NanoPi R28S, автоопределение портов по драйверу (`r28s-ifmap`), тонкие настройки радио и сканер эфира, поддержка USB-хабов (`lsusb`, `usb-modeswitch`).
-- **Классический рабочий стол и мастер первого запуска (NEW v2.0.0):**
+- **Классический рабочий стол, закреплённая панель и мастер первого запуска:**
+  - в классическом режиме левое меню закреплено по высоте окна (`100dvh`) и не прокручивается вместе с правой панелью контента;
   - 4-шаговое окно преднастроек при первом входе (язык, выбор оболочки **Рабочий стол** / **Классическая панель**, имя хоста, часовой пояс, WAN/Wi-Fi, пароль, IPS/AdBlock);
   - переключение между оболочками в 1 клик в любой момент;
   - оконный менеджер, меню «Пуск», панель задач, трей, ярлыки и файлы `/root/Desktop`, 6 обоев + загрузка своих;
@@ -37,12 +39,13 @@
 ## Скрипты сборки (`custom-os/scripts/`)
 1. `01-build-uboot.sh` — сборка U-Boot `2026.10` с патчами RK3528/R28S.
 2. `02-build-kernel.sh` — сборка облегчённого Linux `6.18.67-r28s` + `amneziawg.ko` + `aic8800` (SDIO).
-3. `03-build-webui.sh` — тесты (`go vet` + `go test`) и статическая сборка ARM64 `r28s-webui` и `amneziawg-go`.
-4. `04-build-rootfs-image.sh` — сборка Alpine `v3.23` rootfs, компиляция `nfqws v72.13` и musl `awg`/`awg-quick` в chroot, сборка BusyBox `initrd.img`/`uInit`, запись U-Boot @32 KiB и сжатие `.img.xz`.
-5. `05-verify-image.sh` — 12 автоматических read-only проверок готового образа.
+3. `02b-fetch-android-bundle.sh` — загрузка и проверка офлайн-бандла `redroid/redroid:11.0.0-latest` (`arm64`, `tar.zst`) и APK `microG` для вшивания в образ.
+4. `03-build-webui.sh` — тесты (`go vet` + `go test`) и статическая сборка ARM64 `r28s-webui` и `amneziawg-go`.
+5. `04-build-rootfs-image.sh` — сборка Alpine `v3.23` rootfs, компиляция `nfqws v72.13` и musl `awg`/`awg-quick` в chroot, встраивание офлайн-бандла Android/`microG`, сборка BusyBox `initrd.img`/`uInit`, запись U-Boot @32 KiB и сжатие `.img.xz`.
+6. `05-verify-image.sh` — 13 автоматических read-only проверок готового образа (включая целостность встроенного Redroid + `microG`).
 
 ## Первый вход после прошивки
-1. Запишите `r28s-os-2.0.2-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
+1. Запишите `r28s-os-2.1.0-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
 2. Вставьте карту в NanoPi R28S (LAN-порт — `eth1`, WAN-порт — `eth0`). При первом запуске `r28s-firstboot` автоматически расширит раздел rootfs на всю карту.
 3. Откройте в браузере: `http://192.168.10.1`
    - Логин: `admin`
