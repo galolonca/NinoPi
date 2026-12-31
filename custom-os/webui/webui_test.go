@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -51,28 +52,87 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 	if _, err := parseVPNURI("hy2://pw@h.example.com:443?sni=h.example.com#HY", ""); err != nil {
 		t.Fatalf("parseVPNURI hy2 failed: %v", err)
 	}
+	if tp, err := parseVPNURI("tuic://11111111-2222-3333-4444-555555555555:pw@tu.example.com:443?sni=tu.example.com&alpn=h3&congestion_control=bbr#TUIC", ""); err != nil || tp.Protocol != "tuic" {
+		t.Fatalf("parseVPNURI tuic failed: %+v %v", tp, err)
+	}
+	if wp, err := parseVPNURI("wireguard://PRIVKEY=@198.51.100.10:51820?publickey=PUBKEY&address=10.0.0.2/32&mtu=1380&reserved=1,2,3#WG", ""); err != nil || wp.Protocol != "wireguard" || len(wp.Reserved) != 3 {
+		t.Fatalf("parseVPNURI wireguard failed: %+v %v", wp, err)
+	}
+	if sp, err := parseVPNURI("socks5://user:pass@198.51.100.20:1080#S5", ""); err != nil || sp.Protocol != "socks" || sp.Username != "user" {
+		t.Fatalf("parseVPNURI socks5 failed: %+v %v", sp, err)
+	}
 	if _, err := parseVPNURI("ftp://bad.example.com:21", ""); err == nil {
 		t.Fatal("expected invalid scheme error")
 	}
 
+	batch := parseNodesFromText("# comment\n" + vlessURI + "\ntrojan://secret@t.example.com:8443?sni=t.example.com#Tr\n")
+	if len(batch) != 2 {
+		t.Fatalf("expected 2 batch nodes, got %d", len(batch))
+	}
+
+	rulesDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rulesDir, "adblock-ads_all.srs"), []byte("srs"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rulesDir, "geosite-category-ru.srs"), []byte("srs"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	st := defaultVPNClientStore()
 	rp := RouteProfile{
-		ID:     "default",
-		Name:   "Default",
-		Final:  "proxy",
-		Direct: "domain_suffix:.ru\nip:1.1.1.1",
-		Proxy:  "domain:example.com",
-		Block:  "domain_keyword:ads",
+		ID:         "default",
+		Name:       "Default",
+		Final:      "proxy",
+		Direct:     "domain_suffix:.ru\nip:1.1.1.1",
+		Proxy:      "domain:example.com",
+		Block:      "domain_keyword:ads",
+		GeoPresets: []string{"ru_direct", "youtube_proxy"},
 	}
-	cfgBytes, err := buildSingBoxConfig(p, rp, st.Settings)
+	ad := VPNAdFilter{
+		Enabled:      true,
+		ApplyDnsmasq: true,
+		Categories:   []string{"ads_all", "adguard"}, // only ads_all exists on disk
+		CustomBlock:  []string{"bad.ads.example"},
+		CustomAllow:  []string{"ok.example"},
+	}
+	clients := []ClientRoute{{IP: "192.168.10.50", Name: "TV", Action: "direct"}}
+
+	cfgBytes, err := buildSingBoxConfig([]VPNProfile{p}, rp, st.Settings, ad, clients, rulesDir)
 	if err != nil {
 		t.Fatalf("buildSingBoxConfig failed: %v", err)
 	}
 	if !json.Valid(cfgBytes) {
 		t.Fatalf("invalid sing-box json: %s", string(cfgBytes))
 	}
-	if !bytes.Contains(cfgBytes, []byte(`"type": "vless"`)) || !bytes.Contains(cfgBytes, []byte(`"domain_suffix"`)) {
-		t.Fatalf("missing expected sing-box fields: %s", string(cfgBytes))
+	for _, want := range []string{
+		`"type": "vless"`,
+		`"type": "https"`,
+		`"default_domain_resolver": "dns-direct"`,
+		`"route_exclude_address"`,
+		`"192.168.0.0/16"`,
+		`"action": "reject"`,
+		`"adblock-ads_all"`,
+		`"geosite-category-ru"`,
+		`"source_ip_cidr"`,
+		`"192.168.10.50/32"`,
+	} {
+		if !bytes.Contains(cfgBytes, []byte(want)) {
+			t.Fatalf("missing expected sing-box 1.12 field %s in:\n%s", want, string(cfgBytes))
+		}
+	}
+	for _, forbid := range []string{`"outbound": "block"`, `"type": "block"`, `"adblock-adguard"`, `"geosite-youtube"`} {
+		if bytes.Contains(cfgBytes, []byte(forbid)) {
+			t.Fatalf("unexpected legacy/missing rule_set field %s in:\n%s", forbid, string(cfgBytes))
+		}
+	}
+
+	// Verify urltest failover group when multiple profiles passed
+	foBytes, err := buildSingBoxConfig(batch, rp, st.Settings, ad, nil, rulesDir)
+	if err != nil {
+		t.Fatalf("buildSingBoxConfig failover failed: %v", err)
+	}
+	if !bytes.Contains(foBytes, []byte(`"type": "urltest"`)) || !bytes.Contains(foBytes, []byte(`"node-0"`)) || !bytes.Contains(foBytes, []byte(`"node-1"`)) {
+		t.Fatalf("expected urltest failover group, got:\n%s", string(foBytes))
 	}
 }
 
@@ -190,6 +250,47 @@ func TestAuthAndStaticUI(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 removing profile, got %d", rec.Code)
+	}
+
+	// Ad-filter & device routes API round-trips
+	afBody, _ := json.Marshal(map[string]any{
+		"action": "save",
+		"ad_filter": map[string]any{
+			"enabled":       true,
+			"apply_dnsmasq": true,
+			"categories":    []string{"ads_all", "telemetry", "bogus"},
+			"custom_block":  []string{"tracker.test"},
+			"custom_allow":  []string{"safe.test"},
+		},
+	})
+	req = httptest.NewRequest("POST", "/api/vpnclient/adfilter", bytes.NewReader(afBody))
+	req.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("ads_all")) || bytes.Contains(rec.Body.Bytes(), []byte("bogus")) {
+		t.Fatalf("unexpected adfilter response: %d %s", rec.Code, rec.Body.String())
+	}
+
+	crBody, _ := json.Marshal(map[string]any{
+		"routes": []map[string]string{
+			{"ip": "192.168.10.25", "name": "PC", "action": "proxy"},
+			{"ip": "192.168.10.30", "name": "TV", "action": "direct"},
+		},
+	})
+	req = httptest.NewRequest("POST", "/api/vpnclient/clients", bytes.NewReader(crBody))
+	req.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("192.168.10.25")) {
+		t.Fatalf("unexpected client routes response: %d %s", rec.Code, rec.Body.String())
+	}
+	badCR, _ := json.Marshal(map[string]any{"routes": []map[string]string{{"ip": "999.1.1.1", "action": "proxy"}}})
+	req = httptest.NewRequest("POST", "/api/vpnclient/clients", bytes.NewReader(badCR))
+	req.AddCookie(cookies[0])
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid client route ip, got %d", rec.Code)
 	}
 
 	// Diagnostics USB tools (lsusb, lsblk) and invalid tool rejection

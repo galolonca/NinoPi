@@ -202,12 +202,16 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/vpn", s.requireAuth(s.handleVPNGet))
 	s.mux.HandleFunc("POST /api/vpn", s.requireAuth(s.handleVPNPost))
 
-	// VPN Client (vless / subscriptions / routing profiles / zapret)
+	// VPN Client (vless / subscriptions / routing profiles / ad-filter / zapret)
 	s.mux.HandleFunc("GET /api/vpnclient/state", s.requireAuth(s.handleVPNClientState))
+	s.mux.HandleFunc("GET /api/vpnclient/live", s.requireAuth(s.handleVPNClientLive))
+	s.mux.HandleFunc("POST /api/vpnclient/extip", s.requireAuth(s.handleVPNClientExtIP))
 	s.mux.HandleFunc("POST /api/vpnclient/manual", s.requireAuth(s.handleVPNClientManual))
 	s.mux.HandleFunc("POST /api/vpnclient/sub", s.requireAuth(s.handleVPNClientSub))
 	s.mux.HandleFunc("POST /api/vpnclient/settings", s.requireAuth(s.handleVPNClientSettings))
 	s.mux.HandleFunc("POST /api/vpnclient/routes", s.requireAuth(s.handleVPNClientRoutes))
+	s.mux.HandleFunc("POST /api/vpnclient/clients", s.requireAuth(s.handleVPNClientDeviceRoutes))
+	s.mux.HandleFunc("POST /api/vpnclient/adfilter", s.requireAuth(s.handleVPNClientAdFilter))
 	s.mux.HandleFunc("POST /api/vpnclient/zapret", s.requireAuth(s.handleVPNClientZapret))
 
 	// Docker daemon management

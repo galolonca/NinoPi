@@ -70,18 +70,36 @@ case "${FW_FWD_ACT}" in drop|reject) ;; *) FW_FWD_ACT="drop" ;; esac
 case "${FW_OUT_MODE}" in allowed|blocked) ;; *) FW_OUT_MODE="allowed" ;; esac
 case "${GEO_MODE}" in block|allow) ;; *) GEO_MODE="block" ;; esac
 
-# Runtime sysctl security hardening
+# Runtime sysctl security hardening (NEVER set global rp_filter=1 — breaks VPN policy routing & Docker)
 if [ "${SYN_PROT}" = "true" ]; then
     sysctl -w net.ipv4.tcp_syncookies=1 >/dev/null 2>&1 || true
 else
     sysctl -w net.ipv4.tcp_syncookies=0 >/dev/null 2>&1 || true
 fi
-if [ "${STRICT_RPF}" = "true" ]; then
-    sysctl -w net.ipv4.conf.all.rp_filter=1 >/dev/null 2>&1 || true
-    sysctl -w net.ipv4.conf.default.rp_filter=1 >/dev/null 2>&1 || true
-else
-    sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
-    sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.all.src_valid_mark=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.default.src_valid_mark=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+
+VPN_STORE="/etc/r28s/vpn-client.json"
+VPN_ACTIVE=0
+if ip link show tun0 >/dev/null 2>&1 || ip link show wg0 >/dev/null 2>&1 || ip link show awg0 >/dev/null 2>&1 || pgrep -x sing-box >/dev/null 2>&1 || pgrep -x openvpn >/dev/null 2>&1; then
+    VPN_ACTIVE=1
+fi
+if [ "${STRICT_RPF}" = "true" ] && [ "${VPN_ACTIVE}" -eq 0 ] && [ -e "/proc/sys/net/ipv4/conf/${WAN_EGRESS}/rp_filter" ]; then
+    sysctl -w "net.ipv4.conf.${WAN_EGRESS}.rp_filter=1" >/dev/null 2>&1 || true
+elif [ -e "/proc/sys/net/ipv4/conf/${WAN_EGRESS}/rp_filter" ]; then
+    sysctl -w "net.ipv4.conf.${WAN_EGRESS}.rp_filter=2" >/dev/null 2>&1 || true
+fi
+
+VPN_KILLSWITCH="false"
+VPN_AD_DNSMASQ="false"
+if [ -f "${VPN_STORE}" ]; then
+    VPN_KILLSWITCH="$(jq -r 'if .settings.kill_switch == true then "true" else "false" end' "${VPN_STORE}" 2>/dev/null || echo "false")"
+    VPN_AD_DNSMASQ="$(jq -r 'if (.ad_filter.enabled == true) and (.ad_filter.apply_dnsmasq == true) then "true" else "false" end' "${VPN_STORE}" 2>/dev/null || echo "false")"
+    VPN_PROF_SET="$(jq -r '.active_profile_id // ""' "${VPN_STORE}" 2>/dev/null || echo "")"
+    [ -n "${VPN_PROF_SET}" ] && VPN_ACTIVE=1
 fi
 if [ "${LOG_BLOCKED}" = "true" ]; then
     sysctl -w net.ipv4.conf.all.log_martians=1 >/dev/null 2>&1 || true
@@ -151,7 +169,7 @@ while IFS=$'\t' read -r proto ext_port dest_ip dest_port; do
 done < <(jq -r '.port_forwards[]? | [.proto, (.ext_port|tostring), .dest_ip, (.dest_port|tostring)] | @tsv' "${CFG}")
 
 DNS_FORCE_LINES=""
-if [ "${DNS_FORCE}" = "true" ]; then
+if [ "${DNS_FORCE}" = "true" ] || [ "${VPN_AD_DNSMASQ}" = "true" ]; then
     DNS_FORCE_LINES="${DNS_FORCE_LINES}        iifname \"br-lan\" udp dport 53 redirect to :53\n"
     DNS_FORCE_LINES="${DNS_FORCE_LINES}        iifname \"br-lan\" tcp dport 53 redirect to :53\n"
 fi
@@ -232,13 +250,17 @@ if [ "${IDS_EN}" = "true" ] && [ "${PORTSCAN_PROT}" = "true" ]; then
 fi
 
 OUTGOING_FWD_RULES=""
-if [ "${FW_OUT_MODE}" = "blocked" ]; then
+if [ "${VPN_KILLSWITCH}" = "true" ] && [ "${VPN_ACTIVE}" -eq 1 ]; then
+    # VPN Kill Switch: LAN traffic may only traverse VPN/container interfaces, never raw WAN
+    OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname { \"wg*\", \"awg*\", \"tun*\", \"br-*\", \"docker0\" } accept\n"
+    OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" counter drop comment \"vpn_killswitch\"\n"
+elif [ "${FW_OUT_MODE}" = "blocked" ]; then
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" tcp dport { 53, 80, 443, 853 } accept\n"
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" udp dport { 53, 123, 443, 1194, 51820 } accept\n"
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" ip protocol icmp accept\n"
-    OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname { \"wg*\", \"awg*\", \"tun*\", \"br-*\" } accept\n"
+    OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname { \"wg*\", \"awg*\", \"tun*\", \"br-*\", \"docker0\" } accept\n"
 else
-    OUTGOING_FWD_RULES="        iifname \"br-lan\" oifname { \"${WAN_EGRESS}\", \"wg*\", \"awg*\", \"tun*\", \"br-*\" } accept\n"
+    OUTGOING_FWD_RULES="        iifname \"br-lan\" oifname { \"${WAN_EGRESS}\", \"wg*\", \"awg*\", \"tun*\", \"br-*\", \"docker0\" } accept\n"
 fi
 
 LOG_IN_RULE=""
@@ -494,8 +516,9 @@ $(printf '%b' "${SMB_RULE_FWD}")
         # LAN outbound (Allowed or IPFire Blocked policy)
 $(printf '%b' "${OUTGOING_FWD_RULES}")
         iifname { "wg*", "awg*", "tun*" } oifname "br-lan" accept
-        iifname "docker0" oifname { "${WAN_EGRESS}", "wg*", "awg*", "tun*" } accept
-        iifname "br-*" oifname { "${WAN_EGRESS}", "wg*", "awg*", "tun*" } accept
+        iifname "docker0" oifname { "docker0", "${WAN_EGRESS}", "wg*", "awg*", "tun*" } accept
+        iifname "br-*" oifname { "br-*", "${WAN_EGRESS}", "wg*", "awg*", "tun*" } accept
+        iifname "br-lan" oifname "docker0" accept
 $(printf '%b' "${FORWARD_ALLOW_LINES}")
 $(printf '%b' "${FWD_FINAL_RULE}")
     }

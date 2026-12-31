@@ -1,50 +1,411 @@
 #!/usr/bin/env bash
-# Native VPN controller (WireGuard, AmneziaWG, sing-box, OpenVPN)
+# Hardened VPN controller for R28S-OS (sing-box 1.12+, WireGuard, AmneziaWG-Go/kmod, OpenVPN, Ad-Filter .srs)
 set -euo pipefail
 
-mkdir -p /etc/wireguard /etc/sing-box /etc/openvpn /var/log/r28s
+STORE="/etc/r28s/vpn-client.json"
+RULES_DIR="/var/lib/r28s/vpn-rules"
+LOG_DIR="/var/log/r28s"
+SB_CONF="/etc/sing-box/config.json"
+SB_PID="/run/r28s-singbox.pid"
+SB_LOG="${LOG_DIR}/sing-box.log"
+OVPN_CONF="/etc/openvpn/client.conf"
+OVPN_PID="/run/r28s-ovpn.pid"
+OVPN_LOG="${LOG_DIR}/openvpn.log"
+DNSMASQ_AD="/etc/dnsmasq.d/vpn-adblock.conf"
+
+mkdir -p /etc/wireguard /etc/sing-box /etc/openvpn /etc/dnsmasq.d "${RULES_DIR}" "${LOG_DIR}"
+
+ensure_vpn_sysctl() {
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.src_valid_mark=1 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.default.src_valid_mark=1 >/dev/null 2>&1 || true
+}
+
+rotate_log() {
+    local f="$1"
+    if [ -f "${f}" ] && [ "$(wc -c < "${f}" 2>/dev/null || echo 0)" -gt 524288 ]; then
+        tail -n 300 "${f}" > "${f}.tmp" && mv -f "${f}.tmp" "${f}"
+    fi
+}
+
+check_awg_jmin_jmax() {
+    local conf="$1" jmin jmax
+    jmin="$(grep -iE '^[[:space:]]*Jmin[[:space:]]*=' "${conf}" | tail -n1 | sed 's/.*=//; s/[^0-9]//g' || true)"
+    jmax="$(grep -iE '^[[:space:]]*Jmax[[:space:]]*=' "${conf}" | tail -n1 | sed 's/.*=//; s/[^0-9]//g' || true)"
+    if [ -n "${jmin}" ] && [ -n "${jmax}" ] && [ "${jmin}" -gt "${jmax}" ]; then
+        echo "ERROR: Invalid AmneziaWG config: Jmin (${jmin}) must be <= Jmax (${jmax}) (prevents kernel crash)" >&2
+        exit 1
+    fi
+}
+
+iface_bytes_json() {
+    local iface="$1" rx=0 tx=0 up="false"
+    if [ -d "/sys/class/net/${iface}" ]; then
+        up="true"
+        rx="$(cat "/sys/class/net/${iface}/statistics/rx_bytes" 2>/dev/null || echo 0)"
+        tx="$(cat "/sys/class/net/${iface}/statistics/tx_bytes" 2>/dev/null || echo 0)"
+    fi
+    jq -n --arg iface "${iface}" --argjson up "${up}" --argjson rx "${rx:-0}" --argjson tx "${tx:-0}" \
+        '{iface:$iface, up:$up, rx_bytes:$rx, tx_bytes:$tx}'
+}
+
+wg_handshake_json() {
+    local tool="$1" iface="$2"
+    if ! command -v "${tool}" >/dev/null 2>&1 || ! ip link show "${iface}" >/dev/null 2>&1; then
+        echo '{"active":false,"handshake":0,"rx_bytes":0,"tx_bytes":0}'
+        return 0
+    fi
+    local line hs=0 rx=0 tx=0
+    line="$("${tool}" show "${iface}" dump 2>/dev/null | sed -n '2p' || true)"
+    if [ -n "${line}" ]; then
+        hs="$(printf '%s' "${line}" | awk '{print ($5+0)}')"
+        rx="$(printf '%s' "${line}" | awk '{print ($6+0)}')"
+        tx="$(printf '%s' "${line}" | awk '{print ($7+0)}')"
+    fi
+    jq -n --argjson active true --argjson handshake "${hs:-0}" --argjson rx "${rx:-0}" --argjson tx "${tx:-0}" \
+        '{active:$active, handshake:$handshake, rx_bytes:$rx, tx_bytes:$tx}'
+}
+
+rule_url_for() {
+    case "$1" in
+        adblock-ads_all)      echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs" ;;
+        adblock-adguard)      echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-adguard.srs" ;;
+        adblock-telemetry)    echo "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-telemetry.srs" ;;
+        adblock-win_spy)      echo "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/win-spy.srs" ;;
+        adblock-porn)         echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-porn.srs" ;;
+        adblock-social)       echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-social-media-!cn.srs" ;;
+        geosite-category-ru)  echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs" ;;
+        geoip-ru)             echo "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs" ;;
+        geosite-youtube)      echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-youtube.srs" ;;
+        geosite-discord)      echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-discord.srs" ;;
+        geosite-instagram)    echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-instagram.srs" ;;
+        geosite-openai)       echo "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-openai.srs" ;;
+        *) echo "" ;;
+    esac
+}
+
+ALL_RULES=(
+    adblock-ads_all adblock-adguard adblock-telemetry adblock-win_spy adblock-porn adblock-social
+    geosite-category-ru geoip-ru geosite-youtube geosite-discord geosite-instagram geosite-openai
+)
+
+cmd_rules_status() {
+    local items="[]" tag f sz mtime
+    for tag in "${ALL_RULES[@]}"; do
+        f="${RULES_DIR}/${tag}.srs"
+        if [ -s "${f}" ]; then
+            sz="$(wc -c < "${f}" 2>/dev/null || echo 0)"
+            mtime="$(date -u -r "${f}" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "")"
+            items="$(printf '%s' "${items}" | jq --arg tag "${tag}" --argjson ok true --argjson size "${sz:-0}" --arg updated "${mtime}" \
+                '. + [{tag:$tag, installed:$ok, size:$size, updated:$updated}]')"
+        else
+            items="$(printf '%s' "${items}" | jq --arg tag "${tag}" '. + [{tag:$tag, installed:false, size:0, updated:""}]')"
+        fi
+    done
+    jq -n --argjson rules "${items}" '{rules:$rules}'
+}
+
+cmd_rules_sync() {
+    shift || true
+    local -a targets=("$@")
+    if [ "${#targets[@]}" -eq 0 ]; then
+        targets=("${ALL_RULES[@]}")
+    fi
+    local ok_cnt=0 fail_cnt=0 tag url dst tmp
+    for tag in "${targets[@]}"; do
+        url="$(rule_url_for "${tag}")"
+        [ -n "${url}" ] || continue
+        dst="${RULES_DIR}/${tag}.srs"
+        tmp="${dst}.tmp"
+        if curl -fsSL --retry 2 --connect-timeout 15 --max-time 45 -A 'r28s-os/1.0' -o "${tmp}" "${url}" && [ -s "${tmp}" ]; then
+            mv -f "${tmp}" "${dst}"
+            ok_cnt=$((ok_cnt + 1))
+        else
+            rm -f "${tmp}"
+            fail_cnt=$((fail_cnt + 1))
+        fi
+    done
+    cmd_adfilter_apply >/dev/null 2>&1 || true
+    local st
+    st="$(cmd_rules_status)"
+    printf '%s' "${st}" | jq --argjson synced "${ok_cnt}" --argjson failed "${fail_cnt}" '. + {synced:$synced, failed:$failed}'
+}
+
+cmd_adfilter_apply() {
+    local en="false" apply_dns="false"
+    if [ -f "${STORE}" ]; then
+        en="$(jq -r 'if .ad_filter.enabled == true then "true" else "false" end' "${STORE}" 2>/dev/null || echo "false")"
+        apply_dns="$(jq -r 'if .ad_filter.apply_dnsmasq == true then "true" else "false" end' "${STORE}" 2>/dev/null || echo "false")"
+    fi
+
+    if [ "${en}" = "true" ] && [ "${apply_dns}" = "true" ]; then
+        local allow_file
+        allow_file="$(mktemp /tmp/r28s-adallow.XXXXXX)"
+        if [ -f "${STORE}" ]; then
+            jq -r '.ad_filter.custom_allow[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//; s/^\.//; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' > "${allow_file}" || true
+        fi
+
+        local tmp_conf="${DNSMASQ_AD}.tmp"
+        {
+            echo "# Generated by r28s-vpnctl adfilter-apply (VPN DNS Ad-Filter for WG/AWG/OpenVPN)"
+            # Core compact high-impact ad/tracker/telemetry domains
+            for d in \
+                doubleclick.net googlesyndication.com googleadservices.com google-analytics.com \
+                adservice.google.com pagead2.googlesyndication.com ads.youtube.com \
+                an.yandex.ru mc.yandex.ru adfox.ru bs.yandex.ru yabs.yandex.ru \
+                ads.facebook.com pixel.facebook.com graph.instagram.com \
+                ads.tiktok.com analytics.tiktok.com ads-api.twitter.com analytics.twitter.com \
+                unityads.unity3d.com applovin.com ironsrc.com vungle.com mopub.com \
+                adcolony.com chartboost.com taboola.com outbrain.com criteo.com pubmatic.com \
+                scorecardresearch.com quantserve.com hotjar.com mixpanel.com amplitude.com \
+                appsflyer.com adjust.com branch.io telemetry.microsoft.com vortex.data.microsoft.com \
+                metrics.icloud.com ads.apple.com; do
+                if [ -s "${allow_file}" ] && grep -Fxq "${d}" "${allow_file}"; then
+                    continue
+                fi
+                echo "address=/${d}/0.0.0.0"
+            done
+            if [ -f "${STORE}" ]; then
+                jq -r '.ad_filter.custom_block[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//; s/^\.//; s/^[[:space:]]*//; s/[[:space:]]*$//' | while IFS= read -r cd; do
+                    [ -n "${cd}" ] || continue
+                    if [[ "${cd}" =~ ^[A-Za-z0-9.-]+$ ]]; then
+                        if [ -s "${allow_file}" ] && grep -Fxq "${cd}" "${allow_file}"; then
+                            continue
+                        fi
+                        echo "address=/${cd}/0.0.0.0"
+                    fi
+                done
+            fi
+        } > "${tmp_conf}"
+        rm -f "${allow_file}"
+        mv -f "${tmp_conf}" "${DNSMASQ_AD}"
+    else
+        rm -f "${DNSMASQ_AD}"
+    fi
+
+    if command -v rc-service >/dev/null 2>&1; then
+        rc-service dnsmasq restart >/dev/null 2>&1 || true
+    fi
+    /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+    echo '{"ok":true}'
+}
+
+cmd_singbox_stop() {
+    if [ -f "${SB_PID}" ]; then
+        start-stop-daemon --stop --pidfile "${SB_PID}" --retry=TERM/5/KILL/2 >/dev/null 2>&1 || true
+        rm -f "${SB_PID}"
+    fi
+    pkill -x sing-box >/dev/null 2>&1 || true
+    sleep 0.3
+    ip link del tun0 >/dev/null 2>&1 || true
+    /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+}
+
+cmd_singbox_start() {
+    [ -s "${SB_CONF}" ] || { echo "Missing ${SB_CONF}" >&2; exit 1; }
+    command -v sing-box >/dev/null 2>&1 || { echo "sing-box binary not found" >&2; exit 1; }
+    ensure_vpn_sysctl
+
+    # Validate config BEFORE stopping existing tunnel or changing routes!
+    local check_out
+    if ! check_out="$(sing-box check -c "${SB_CONF}" 2>&1)"; then
+        echo "ERROR: Invalid sing-box configuration:" >&2
+        printf '%s\n' "${check_out}" >&2
+        exit 1
+    fi
+
+    # Stop previous instance cleanly
+    if [ -f "${SB_PID}" ]; then
+        start-stop-daemon --stop --pidfile "${SB_PID}" --retry=TERM/5/KILL/2 >/dev/null 2>&1 || true
+        rm -f "${SB_PID}"
+    fi
+    pkill -x sing-box >/dev/null 2>&1 || true
+    sleep 0.3
+
+    rotate_log "${SB_LOG}"
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting sing-box..." >> "${SB_LOG}"
+
+    # Start completely detached so WebUI pipes never hang
+    start-stop-daemon --start --background --make-pidfile --pidfile "${SB_PID}" \
+        --stdout "${SB_LOG}" --stderr "${SB_LOG}" \
+        --exec "$(command -v sing-box)" -- run -c "${SB_CONF}" </dev/null >/dev/null 2>&1
+
+    local expect_tun=0
+    grep -q '"type"[[:space:]]*:[[:space:]]*"tun"' "${SB_CONF}" && expect_tun=1
+
+    # 4-second health check with automatic rollback if sing-box crashes
+    local i alive=0 tun_ok=0
+    for i in 1 2 3 4 5 6 7 8; do
+        sleep 0.5
+        if pgrep -x sing-box >/dev/null 2>&1; then
+            alive=1
+            if [ "${expect_tun}" -eq 0 ] || ip link show tun0 >/dev/null 2>&1; then
+                tun_ok=1
+                break
+            fi
+        else
+            alive=0
+            break
+        fi
+    done
+
+    if [ "${alive}" -eq 0 ]; then
+        rm -f "${SB_PID}"
+        /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        echo "ERROR: sing-box exited prematurely:" >&2
+        tail -n 30 "${SB_LOG}" >&2 || true
+        exit 1
+    fi
+
+    ensure_vpn_sysctl
+    /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+
+    if [ "${expect_tun}" -eq 1 ] && [ "${tun_ok}" -eq 0 ]; then
+        echo "WARN: sing-box is running, but tun0 has not come up yet — check sing-box log" >&2
+    fi
+}
+
+cmd_ovpn_stop() {
+    if [ -f "${OVPN_PID}" ]; then
+        start-stop-daemon --stop --pidfile "${OVPN_PID}" --retry=TERM/5/KILL/2 >/dev/null 2>&1 || true
+        rm -f "${OVPN_PID}"
+    fi
+    pkill -x openvpn >/dev/null 2>&1 || true
+    /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+}
+
+cmd_ovpn_start() {
+    [ -s "${OVPN_CONF}" ] || { echo "Missing ${OVPN_CONF}" >&2; exit 1; }
+    command -v openvpn >/dev/null 2>&1 || { echo "openvpn binary not found" >&2; exit 1; }
+    ensure_vpn_sysctl
+    cmd_ovpn_stop
+    rotate_log "${OVPN_LOG}"
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting openvpn..." >> "${OVPN_LOG}"
+
+    start-stop-daemon --start --background --make-pidfile --pidfile "${OVPN_PID}" \
+        --stdout "${OVPN_LOG}" --stderr "${OVPN_LOG}" \
+        --exec "$(command -v openvpn)" -- --config "${OVPN_CONF}" --script-security 2 </dev/null >/dev/null 2>&1
+
+    sleep 2
+    if ! pgrep -x openvpn >/dev/null 2>&1; then
+        rm -f "${OVPN_PID}"
+        /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        echo "ERROR: openvpn exited prematurely:" >&2
+        tail -n 30 "${OVPN_LOG}" >&2 || true
+        exit 1
+    fi
+    ensure_vpn_sysctl
+    /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+}
+
+cmd_live() {
+    local tun0 wg0 awg0 tun1 wg_hs awg_hs sb_log="" ovpn_log="" zp_log=""
+    tun0="$(iface_bytes_json tun0)"
+    wg0="$(iface_bytes_json wg0)"
+    awg0="$(iface_bytes_json awg0)"
+    tun1="$(iface_bytes_json tun1)"
+    wg_hs="$(wg_handshake_json wg wg0)"
+    awg_hs="$(wg_handshake_json awg awg0)"
+    [ -r "${SB_LOG}" ] && sb_log="$(tail -n 40 "${SB_LOG}" 2>/dev/null || true)"
+    [ -r "${OVPN_LOG}" ] && ovpn_log="$(tail -n 30 "${OVPN_LOG}" 2>/dev/null || true)"
+    [ -r "${LOG_DIR}/zapret.log" ] && zp_log="$(tail -n 30 "${LOG_DIR}/zapret.log" 2>/dev/null || true)"
+
+    jq -n \
+        --argjson tun0 "${tun0}" \
+        --argjson wg0 "${wg0}" \
+        --argjson awg0 "${awg0}" \
+        --argjson tun1 "${tun1}" \
+        --argjson wg_hs "${wg_hs}" \
+        --argjson awg_hs "${awg_hs}" \
+        --arg sb_log "${sb_log}" \
+        --arg ovpn_log "${ovpn_log}" \
+        --arg zp_log "${zp_log}" \
+        '{
+            interfaces: [$tun0, $wg0, $awg0, $tun1],
+            wg: $wg_hs,
+            awg: $awg_hs,
+            singbox_log: $sb_log,
+            openvpn_log: $ovpn_log,
+            zapret_log: $zp_log
+        }'
+}
+
+cmd_extip() {
+    local socks_port=10808 via="direct" curl_proxy=()
+    if [ -f "${STORE}" ]; then
+        socks_port="$(jq -r '.settings.socks_port // 10808' "${STORE}" 2>/dev/null || echo 10808)"
+    fi
+    if pgrep -x sing-box >/dev/null 2>&1 && ! ip link show tun0 >/dev/null 2>&1; then
+        curl_proxy=( --socks5-hostname "127.0.0.1:${socks_port}" )
+        via="socks5"
+    elif ip link show tun0 >/dev/null 2>&1; then
+        via="tun0"
+    elif ip link show wg0 >/dev/null 2>&1; then
+        via="wg0"
+    elif ip link show awg0 >/dev/null 2>&1; then
+        via="awg0"
+    fi
+
+    local raw ip="" country="" cc="" isp=""
+    raw="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ipwho.is/' 2>/dev/null || true)"
+    if [ -n "${raw}" ] && printf '%s' "${raw}" | jq -e '.ip' >/dev/null 2>&1; then
+        ip="$(printf '%s' "${raw}" | jq -r '.ip // ""')"
+        country="$(printf '%s' "${raw}" | jq -r '.country // ""')"
+        cc="$(printf '%s' "${raw}" | jq -r '.country_code // ""')"
+        isp="$(printf '%s' "${raw}" | jq -r '.connection.isp // .connection.org // ""')"
+    else
+        ip="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ifconfig.me/ip' 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    jq -n --arg ip "${ip}" --arg country "${country}" --arg cc "${cc}" --arg isp "${isp}" --arg via "${via}" \
+        '{ip:$ip, country:$country, country_code:$cc, isp:$isp, via:$via}'
+}
 
 cmd="${1:-status}"
 case "${cmd}" in
     status)
-        wg_up="false"
-        ip link show wg0 >/dev/null 2>&1 && wg_up="true"
-        awg_up="false"
-        ip link show awg0 >/dev/null 2>&1 && awg_up="true"
-        awg_avail="false"
-        command -v awg >/dev/null 2>&1 && awg_avail="true"
-        sb_up="false"
-        pgrep -x sing-box >/dev/null 2>&1 && sb_up="true"
-        ovpn_up="false"
-        pgrep -x openvpn >/dev/null 2>&1 && ovpn_up="true"
-        wg_cfg=""
-        [ -f /etc/wireguard/wg0.conf ] && wg_cfg="$(cat /etc/wireguard/wg0.conf)"
-        awg_cfg=""
-        [ -f /etc/wireguard/awg0.conf ] && awg_cfg="$(cat /etc/wireguard/awg0.conf)"
-        sb_cfg=""
-        [ -f /etc/sing-box/config.json ] && sb_cfg="$(cat /etc/sing-box/config.json)"
-        ovpn_cfg=""
-        [ -f /etc/openvpn/client.conf ] && ovpn_cfg="$(cat /etc/openvpn/client.conf)"
+        wg_up="false"; ip link show wg0 >/dev/null 2>&1 && wg_up="true"
+        awg_up="false"; ip link show awg0 >/dev/null 2>&1 && awg_up="true"
+        awg_avail="false"; { command -v awg-quick >/dev/null 2>&1 || [ -x /usr/local/bin/amneziawg-go ]; } && awg_avail="true"
+        awg_go="false"; [ -x /usr/local/bin/amneziawg-go ] && awg_go="true"
+        sb_up="false"; pgrep -x sing-box >/dev/null 2>&1 && sb_up="true"
+        ovpn_up="false"; pgrep -x openvpn >/dev/null 2>&1 && ovpn_up="true"
+        wg_cfg=""; [ -f /etc/wireguard/wg0.conf ] && wg_cfg="$(cat /etc/wireguard/wg0.conf)"
+        awg_cfg=""; [ -f /etc/wireguard/awg0.conf ] && awg_cfg="$(cat /etc/wireguard/awg0.conf)"
+        sb_cfg=""; [ -f "${SB_CONF}" ] && sb_cfg="$(cat "${SB_CONF}")"
+        ovpn_cfg=""; [ -f "${OVPN_CONF}" ] && ovpn_cfg="$(cat "${OVPN_CONF}")"
         jq -n \
             --argjson wg_up "${wg_up}" \
             --argjson awg_up "${awg_up}" \
             --argjson awg_avail "${awg_avail}" \
+            --argjson awg_go "${awg_go}" \
             --argjson singbox_up "${sb_up}" \
             --argjson ovpn_up "${ovpn_up}" \
             --arg wg_conf "${wg_cfg}" \
             --arg awg_conf "${awg_cfg}" \
             --arg singbox_conf "${sb_cfg}" \
             --arg ovpn_conf "${ovpn_cfg}" \
-            '{wg_up: $wg_up, awg_up: $awg_up, awg_available: $awg_avail, singbox_up: $singbox_up, ovpn_up: $ovpn_up, wg_conf: $wg_conf, awg_conf: $awg_conf, singbox_conf: $singbox_conf, ovpn_conf: $ovpn_conf}'
+            '{wg_up:$wg_up, awg_up:$awg_up, awg_available:$awg_avail, awg_go_available:$awg_go, singbox_up:$singbox_up, ovpn_up:$ovpn_up, wg_conf:$wg_conf, awg_conf:$awg_conf, singbox_conf:$singbox_conf, ovpn_conf:$ovpn_conf}'
         ;;
     wg-save)
-        cat > /etc/wireguard/wg0.conf
+        tmp="$(mktemp /tmp/wg.XXXXXX.conf)"
+        sed 's/\r$//' > "${tmp}"
+        grep -q '^\[Interface\]' "${tmp}" || { rm -f "${tmp}"; echo "ERROR: Missing [Interface] section" >&2; exit 1; }
+        mv -f "${tmp}" /etc/wireguard/wg0.conf
         chmod 0600 /etc/wireguard/wg0.conf
+        ;;
+    wg-genkey)
+        priv="$(wg genkey)"
+        pub="$(printf '%s' "${priv}" | wg pubkey)"
+        jq -n --arg priv "${priv}" --arg pub "${pub}" '{private_key:$priv, public_key:$pub}'
         ;;
     wg-up)
         [ -s /etc/wireguard/wg0.conf ] || { echo "Missing /etc/wireguard/wg0.conf" >&2; exit 1; }
+        ensure_vpn_sysctl
         wg-quick down wg0 >/dev/null 2>&1 || true
         wg-quick up wg0
+        ensure_vpn_sysctl
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     wg-down)
@@ -52,14 +413,29 @@ case "${cmd}" in
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     awg-save)
-        cat > /etc/wireguard/awg0.conf
+        tmp="$(mktemp /tmp/awg.XXXXXX.conf)"
+        sed 's/\r$//' > "${tmp}"
+        grep -q '^\[Interface\]' "${tmp}" || { rm -f "${tmp}"; echo "ERROR: Missing [Interface] section" >&2; exit 1; }
+        check_awg_jmin_jmax "${tmp}"
+        mv -f "${tmp}" /etc/wireguard/awg0.conf
         chmod 0600 /etc/wireguard/awg0.conf
         ;;
     awg-up)
         command -v awg-quick >/dev/null 2>&1 || { echo "AmneziaWG tools not installed in this image" >&2; exit 1; }
         [ -s /etc/wireguard/awg0.conf ] || { echo "Missing /etc/wireguard/awg0.conf" >&2; exit 1; }
+        check_awg_jmin_jmax /etc/wireguard/awg0.conf
+        ensure_vpn_sysctl
+        awg_engine="userspace"
+        if [ -f "${STORE}" ]; then
+            awg_engine="$(jq -r '.settings.awg_engine // "userspace"' "${STORE}" 2>/dev/null || echo "userspace")"
+        fi
         awg-quick down awg0 >/dev/null 2>&1 || true
-        awg-quick up awg0
+        if [ "${awg_engine}" != "kernel" ] && [ -x /usr/local/bin/amneziawg-go ]; then
+            WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick up awg0
+        else
+            awg-quick up awg0
+        fi
+        ensure_vpn_sysctl
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
         ;;
     awg-down)
@@ -68,39 +444,47 @@ case "${cmd}" in
         ;;
     singbox-save)
         tmp="$(mktemp /tmp/sb.XXXXXX.json)"
-        cat > "${tmp}"
+        sed 's/\r$//' > "${tmp}"
         jq . "${tmp}" >/dev/null
-        mv -f "${tmp}" /etc/sing-box/config.json
-        chmod 0600 /etc/sing-box/config.json
+        if command -v sing-box >/dev/null 2>&1; then
+            sing-box check -c "${tmp}" >&2
+        fi
+        mv -f "${tmp}" "${SB_CONF}"
+        chmod 0600 "${SB_CONF}"
         ;;
     singbox-start)
-        [ -s /etc/sing-box/config.json ] || { echo "Missing /etc/sing-box/config.json" >&2; exit 1; }
-        pkill -x sing-box 2>/dev/null || true
-        nohup sing-box run -c /etc/sing-box/config.json >/var/log/r28s/sing-box.log 2>&1 &
-        sleep 1
-        /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        cmd_singbox_start
         ;;
     singbox-stop)
-        pkill -x sing-box 2>/dev/null || true
-        /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        cmd_singbox_stop
         ;;
     ovpn-save)
-        cat > /etc/openvpn/client.conf
-        chmod 0600 /etc/openvpn/client.conf
+        sed 's/\r$//' > "${OVPN_CONF}"
+        chmod 0600 "${OVPN_CONF}"
         ;;
     ovpn-start)
-        [ -s /etc/openvpn/client.conf ] || { echo "Missing /etc/openvpn/client.conf" >&2; exit 1; }
-        pkill -x openvpn 2>/dev/null || true
-        nohup openvpn --config /etc/openvpn/client.conf --log /var/log/r28s/openvpn.log --daemon r28s-ovpn
-        sleep 1
-        /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        cmd_ovpn_start
         ;;
     ovpn-stop)
-        pkill -x openvpn 2>/dev/null || true
-        /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        cmd_ovpn_stop
+        ;;
+    rules-status)
+        cmd_rules_status
+        ;;
+    rules-sync)
+        cmd_rules_sync "$@"
+        ;;
+    adfilter-apply)
+        cmd_adfilter_apply
+        ;;
+    live)
+        cmd_live
+        ;;
+    extip)
+        cmd_extip
         ;;
     *)
-        echo "Usage: $0 {status|wg-save|wg-up|wg-down|awg-save|awg-up|awg-down|singbox-save|singbox-start|singbox-stop|ovpn-save|ovpn-start|ovpn-stop}" >&2
+        echo "Usage: $0 {status|wg-save|wg-genkey|wg-up|wg-down|awg-save|awg-up|awg-down|singbox-save|singbox-start|singbox-stop|ovpn-save|ovpn-start|ovpn-stop|rules-status|rules-sync|adfilter-apply|live|extip}" >&2
         exit 1
         ;;
 esac

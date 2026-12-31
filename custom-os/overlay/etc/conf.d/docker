@@ -1,0 +1,7 @@
+# OpenRC configuration for Docker Daemon on R28S-OS (1 GB RAM)
+DOCKERD_BINARY="/usr/bin/dockerd"
+DOCKER_OPTS="--containerd=/run/containerd/containerd.sock"
+DOCKER_ULIMIT="-c 0 -n 65536 -u unlimited"
+DOCKER_LOGFILE="/var/log/docker.log"
+rc_need="sysfs cgroups net containerd"
+rc_after="r28s-zram r28s-network r28s-firewall"

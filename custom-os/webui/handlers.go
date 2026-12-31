@@ -208,6 +208,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		"dnsmasq":  "/var/log/r28s/dnsmasq.log",
 		"singbox":  "/var/log/r28s/sing-box.log",
 		"openvpn":  "/var/log/r28s/openvpn.log",
+		"zapret":   "/var/log/r28s/zapret.log",
 		"docker":   "/var/log/docker.log",
 		"microg":   "/var/log/r28s/microg-install.log",
 		"dmesg":    "__dmesg__",
@@ -515,13 +516,22 @@ func (s *Server) handleVPNPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allowed := map[string]bool{
-		"wg-save": true, "wg-up": true, "wg-down": true,
+		"wg-save": true, "wg-genkey": true, "wg-up": true, "wg-down": true,
 		"awg-save": true, "awg-up": true, "awg-down": true,
 		"singbox-save": true, "singbox-start": true, "singbox-stop": true,
 		"ovpn-save": true, "ovpn-start": true, "ovpn-stop": true,
 	}
 	if !allowed[req.Action] {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid vpn action"})
+		return
+	}
+	if req.Action == "wg-genkey" {
+		out, err := runCmdStdout(10*time.Second, "/usr/local/sbin/r28s-vpnctl", "wg-genkey")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
+			return
+		}
+		writeRawJSON(w, http.StatusOK, out)
 		return
 	}
 	var (

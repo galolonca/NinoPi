@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# Docker daemon, cgroups v2, containerd & diagnostics controller for R28S-OS
+# Docker daemon, sysfs, cgroups v2, containerd & diagnostics controller for R28S-OS
 set -euo pipefail
 
-mkdir -p /var/log/r28s
+mkdir -p /var/log/r28s /var/lib/docker /run/containerd
 
-ensure_cgroups() {
-    mkdir -p /sys/fs/cgroup /dev/binderfs
+FALLBACK_PID="/run/r28s-dockerd.pid"
+
+ensure_runtime() {
+    mkdir -p /sys /sys/fs/cgroup /dev/binderfs /var/lib/docker /run/containerd
+    grep -q '^docker:' /etc/group 2>/dev/null || addgroup -S docker 2>/dev/null || true
+
+    if ! mountpoint -q /sys 2>/dev/null; then
+        rc-service sysfs start >/dev/null 2>&1 || mount -t sysfs sysfs /sys 2>/dev/null || true
+    fi
     if ! mountpoint -q /sys/fs/cgroup 2>/dev/null; then
         rc-service cgroups start >/dev/null 2>&1 || mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
     fi
@@ -13,19 +20,33 @@ ensure_cgroups() {
         mount -t binder binder /dev/binderfs 2>/dev/null || true
     fi
     chmod 0666 /dev/binderfs/*binder 2>/dev/null || true
+
+    sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.src_valid_mark=1 >/dev/null 2>&1 || true
 }
 
 docker_log_tail() {
+    local out=""
     if [ -r /var/log/docker.log ]; then
-        tail -n 30 /var/log/docker.log 2>/dev/null || true
-    elif [ -r /var/log/r28s/docker-ctl.log ]; then
-        tail -n 30 /var/log/r28s/docker-ctl.log 2>/dev/null || true
+        out+="--- /var/log/docker.log ---"$'\n'"$(tail -n 25 /var/log/docker.log 2>/dev/null || true)"$'\n'
     fi
+    if [ -r /var/log/containerd.log ]; then
+        out+="--- /var/log/containerd.log ---"$'\n'"$(tail -n 10 /var/log/containerd.log 2>/dev/null || true)"$'\n'
+    fi
+    if [ -r /var/log/r28s/docker-ctl.log ]; then
+        out+="--- /var/log/r28s/docker-ctl.log ---"$'\n'"$(tail -n 15 /var/log/r28s/docker-ctl.log 2>/dev/null || true)"
+    fi
+    printf '%s' "${out}"
 }
 
 cmd_status() {
+    local docker_installed="false"
+    local dockerd_installed="false"
     local running="false"
     local autostart="false"
+    local sysfs_mounted="false"
     local cgroups_mounted="false"
     local containerd_running="false"
     local version=""
@@ -37,6 +58,9 @@ cmd_status() {
     local containers_json="[]"
     local log_tail=""
 
+    command -v docker >/dev/null 2>&1 && docker_installed="true"
+    [ -x /usr/bin/dockerd ] && dockerd_installed="true"
+    mountpoint -q /sys 2>/dev/null && sysfs_mounted="true"
     mountpoint -q /sys/fs/cgroup 2>/dev/null && cgroups_mounted="true"
     if rc-service containerd status >/dev/null 2>&1 || pgrep -x containerd >/dev/null 2>&1; then
         containerd_running="true"
@@ -45,7 +69,7 @@ cmd_status() {
         autostart="true"
     fi
 
-    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    if [ "${docker_installed}" = "true" ] && docker info >/dev/null 2>&1; then
         running="true"
         local info_line
         info_line="$(docker info --format '{{.ServerVersion}}|{{.Driver}}|{{.Containers}}|{{.ContainersRunning}}|{{.Images}}' 2>/dev/null || true)"
@@ -66,8 +90,11 @@ cmd_status() {
     log_tail="$(docker_log_tail)"
 
     jq -n \
+        --argjson docker_installed "${docker_installed}" \
+        --argjson dockerd_installed "${dockerd_installed}" \
         --argjson running "${running}" \
         --argjson autostart "${autostart}" \
+        --argjson sysfs_mounted "${sysfs_mounted}" \
         --argjson cgroups_mounted "${cgroups_mounted}" \
         --argjson containerd_running "${containerd_running}" \
         --arg version "${version}" \
@@ -79,8 +106,11 @@ cmd_status() {
         --argjson containers "${containers_json}" \
         --arg log_tail "${log_tail}" \
         '{
+            docker_installed: $docker_installed,
+            dockerd_installed: $dockerd_installed,
             running: $running,
             autostart: $autostart,
+            sysfs_mounted: $sysfs_mounted,
             cgroups_mounted: $cgroups_mounted,
             containerd_running: $containerd_running,
             version: $version,
@@ -92,6 +122,15 @@ cmd_status() {
             containers: $containers,
             log_tail: $log_tail
         }'
+}
+
+wait_socket() {
+    local sock="$1" secs="${2:-10}" i
+    for i in $(seq 1 "${secs}"); do
+        [ -S "${sock}" ] && return 0
+        sleep 1
+    done
+    return 1
 }
 
 wait_docker_ready() {
@@ -111,26 +150,62 @@ fail_with_diag() {
     local tail_txt
     tail_txt="$(docker_log_tail)"
     if [ -n "${tail_txt}" ]; then
-        echo "--- Docker log ---" >&2
         printf '%s\n' "${tail_txt}" >&2
     fi
     exit 1
 }
 
+start_containerd() {
+    if [ -S /run/containerd/containerd.sock ] && pgrep -x containerd >/dev/null 2>&1; then
+        return 0
+    fi
+    {
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting containerd..."
+        if rc-service containerd status 2>&1 | grep -qiE 'crashed|stopped'; then
+            rc-service containerd zap || true
+        fi
+        rc-service containerd start || true
+    } >>/var/log/r28s/docker-ctl.log 2>&1
+    if ! wait_socket /run/containerd/containerd.sock 10; then
+        if [ -x /usr/bin/containerd ]; then
+            echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Fallback starting containerd directly..." >>/var/log/r28s/docker-ctl.log
+            start-stop-daemon --start --background --make-pidfile --pidfile /run/r28s-containerd.pid \
+                --stdout /var/log/containerd.log --stderr /var/log/containerd.log \
+                --exec /usr/bin/containerd </dev/null >/dev/null 2>&1 || true
+            wait_socket /run/containerd/containerd.sock 10 || true
+        fi
+    fi
+}
+
+start_dockerd_fallback() {
+    [ -x /usr/bin/dockerd ] || return 1
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Fallback starting dockerd directly..." >>/var/log/r28s/docker-ctl.log
+    local extra=()
+    [ -S /run/containerd/containerd.sock ] && extra+=( --containerd=/run/containerd/containerd.sock )
+    start-stop-daemon --start --background --make-pidfile --pidfile "${FALLBACK_PID}" \
+        --stdout /var/log/docker.log --stderr /var/log/docker.log \
+        --exec /usr/bin/dockerd -- --config-file /etc/docker/daemon.json "${extra[@]}" </dev/null >/dev/null 2>&1 || true
+    wait_docker_ready
+}
+
 cmd_start() {
     command -v docker >/dev/null 2>&1 || fail_with_diag "docker binary not installed"
-    ensure_cgroups
-
-    if ! rc-service containerd status >/dev/null 2>&1 && ! pgrep -x containerd >/dev/null 2>&1; then
-        rc-service containerd start >>/var/log/r28s/docker-ctl.log 2>&1 || true
-    fi
+    [ -x /usr/bin/dockerd ] || fail_with_diag "dockerd binary not installed"
+    ensure_runtime
+    start_containerd
 
     if ! docker info >/dev/null 2>&1; then
         {
-            echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting docker service..."
+            echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting docker service via OpenRC..."
+            if rc-service docker status 2>&1 | grep -qiE 'crashed|stopped'; then
+                rc-service docker zap || true
+            fi
             rc-service docker start || true
         } >>/var/log/r28s/docker-ctl.log 2>&1
-        wait_docker_ready || fail_with_diag "Docker daemon failed to start (cgroups/iptables/containerd check)"
+
+        if ! wait_docker_ready; then
+            start_dockerd_fallback || fail_with_diag "Docker daemon failed to start (check sysfs/cgroups/containerd/iptables logs below)"
+        fi
     fi
     cmd_status
 }
@@ -139,26 +214,24 @@ cmd_stop() {
     if command -v rc-service >/dev/null 2>&1; then
         rc-service docker stop >>/var/log/r28s/docker-ctl.log 2>&1 || true
     fi
+    if [ -f "${FALLBACK_PID}" ]; then
+        start-stop-daemon --stop --pidfile "${FALLBACK_PID}" --retry=TERM/10/KILL/5 >/dev/null 2>&1 || true
+        rm -f "${FALLBACK_PID}"
+    fi
     cmd_status
 }
 
 cmd_restart() {
-    command -v docker >/dev/null 2>&1 || fail_with_diag "docker binary not installed"
-    ensure_cgroups
-    if ! rc-service containerd status >/dev/null 2>&1 && ! pgrep -x containerd >/dev/null 2>&1; then
-        rc-service containerd start >>/var/log/r28s/docker-ctl.log 2>&1 || true
-    fi
-    {
-        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Restarting docker service..."
-        rc-service docker restart || true
-    } >>/var/log/r28s/docker-ctl.log 2>&1
-    wait_docker_ready || fail_with_diag "Docker daemon failed to restart"
-    cmd_status
+    cmd_stop >/dev/null 2>&1 || true
+    sleep 1
+    cmd_start
 }
 
 cmd_autostart() {
     local mode="$1"
     if [ "${mode}" = "on" ]; then
+        rc-update add sysfs sysinit >/dev/null 2>&1 || true
+        rc-update add procfs sysinit >/dev/null 2>&1 || true
         rc-update add cgroups sysinit >/dev/null 2>&1 || true
         rc-update add containerd default >/dev/null 2>&1 || true
         rc-update add docker default >/dev/null 2>&1 || true

@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# Zapret (nfqws) Anti-DPI controller for R28S-OS (nftables NFQUEUE with bypass safety)
+set -euo pipefail
+
+STORE="/etc/r28s/vpn-client.json"
+CFG="/etc/r28s/config.json"
+[ -f "${CFG}" ] || CFG="/etc/r28s/config.default.json"
+
+NFQWS_BIN="/usr/local/bin/nfqws"
+PIDFILE="/run/r28s-nfqws.pid"
+LOGFILE="/var/log/r28s/zapret.log"
+FAKE_DIR="/usr/local/share/zapret/fake"
+DATA_DIR="/var/lib/r28s/zapret"
+NFT_FILE="/etc/nftables.d/r28s-zapret.nft"
+QNUM=200
+DESYNC_MARK="0x40000000"
+
+mkdir -p /var/log/r28s "${DATA_DIR}" /etc/nftables.d
+
+nfqws_pid() {
+    local pid=""
+    if [ -f "${PIDFILE}" ]; then
+        pid="$(cat "${PIDFILE}" 2>/dev/null || true)"
+        if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+            printf '%s' "${pid}"
+            return 0
+        fi
+    fi
+    pid="$(pgrep -x nfqws 2>/dev/null | head -n1 || true)"
+    [ -n "${pid}" ] && printf '%s' "${pid}" || return 1
+}
+
+zapret_nft_active() {
+    nft list table inet r28s_zapret >/dev/null 2>&1
+}
+
+sanitize_ports() {
+    local val="$1" def="$2"
+    val="${val//[[:space:]]/}"
+    if [[ "${val}" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
+        printf '%s' "${val}"
+    else
+        printf '%s' "${def}"
+    fi
+}
+
+seed_lists() {
+    local hosts_file="${DATA_DIR}/hosts-user.txt"
+    local excl_file="${DATA_DIR}/hosts-exclude.txt"
+    local ip_file="${DATA_DIR}/ipset-user.txt"
+
+    if [ -f "${STORE}" ]; then
+        jq -r '.zapret.hosts_user[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//' | grep -v '^[[:space:]]*$' > "${hosts_file}.tmp" || true
+        jq -r '.zapret.hosts_exclude[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//' | grep -v '^[[:space:]]*$' > "${excl_file}.tmp" || true
+        jq -r '.zapret.ipset_user[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//' | grep -v '^[[:space:]]*$' > "${ip_file}.tmp" || true
+        mv -f "${hosts_file}.tmp" "${hosts_file}"
+        mv -f "${excl_file}.tmp" "${excl_file}"
+        mv -f "${ip_file}.tmp" "${ip_file}"
+    else
+        : > "${hosts_file}"
+        : > "${excl_file}"
+        : > "${ip_file}"
+    fi
+
+    if [ ! -s "${hosts_file}" ]; then
+        cat > "${hosts_file}" <<'EOF'
+youtube.com
+youtu.be
+googlevideo.com
+ytimg.com
+ggpht.com
+youtubei.googleapis.com
+discord.com
+discord.gg
+discordapp.com
+discordapp.net
+discord.media
+instagram.com
+cdninstagram.com
+facebook.com
+fbcdn.net
+x.com
+twitter.com
+twimg.com
+EOF
+    fi
+}
+
+build_strategy_args() {
+    local strat_id="$1" custom_raw=""
+    case "${strat_id}" in
+        general|"")
+            cat <<EOF
+--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --new --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,midsld --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin
+EOF
+            ;;
+        youtube-discord)
+            cat <<EOF
+--filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=8 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin --new --filter-udp=50000-50100 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-unknown-udp=${FAKE_DIR}/discord-ip-discovery-with-port.bin
+EOF
+            ;;
+        simple-fake)
+            echo "--filter-tcp=80,443 --dpi-desync=fake --dpi-desync-fooling=md5sig --dpi-desync-autottl=2"
+            ;;
+        alt-multisplit)
+            cat <<EOF
+--filter-tcp=443 --dpi-desync=multisplit --dpi-desync-split-seqovl=2 --dpi-desync-split-pos=1,midsld --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=4 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin
+EOF
+            ;;
+        fakedsplit-badseq)
+            echo "--filter-tcp=443 --dpi-desync=fakedsplit --dpi-desync-fooling=badseq --dpi-desync-repeats=4 --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_vk_com.bin"
+            ;;
+        *)
+            if [ -f "${STORE}" ]; then
+                custom_raw="$(jq -r --arg id "${strat_id}" '(.zapret.custom_strategies // [])[] | select(.id == $id) | .args // ""' "${STORE}" 2>/dev/null | head -n1 || true)"
+            fi
+            if [ -z "${custom_raw}" ]; then
+                echo "--filter-tcp=80,443 --dpi-desync=fake --dpi-desync-fooling=md5sig"
+                return 0
+            fi
+            # Reject dangerous shell metacharacters before splitting safely
+            if printf '%s' "${custom_raw}" | grep -qE '[;|&\`<>()]|\$\(|[[:cntrl:]]'; then
+                echo "ERROR: Invalid characters in custom Zapret strategy arguments" >&2
+                exit 1
+            fi
+            custom_raw="${custom_raw//\$\{FAKE_DIR\}/${FAKE_DIR}}"
+            printf '%s\n' "${custom_raw}"
+            ;;
+    esac
+}
+
+remove_nft() {
+    nft delete table inet r28s_zapret >/dev/null 2>&1 || true
+    rm -f "${NFT_FILE}"
+}
+
+apply_nft() {
+    local wan_if wan_mode wan_egress tcp_ports udp_ports disable_ipv6 filter_icmp
+    wan_if="$(jq -r '.wan_if // "eth0"' "${CFG}")"
+    wan_mode="$(jq -r '.wan_mode // "dhcp"' "${CFG}")"
+    if [ "${wan_mode}" = "pppoe" ]; then
+        wan_egress="ppp0"
+    else
+        wan_egress="${wan_if}"
+    fi
+
+    tcp_ports="80,443"
+    udp_ports="443"
+    disable_ipv6="true"
+    filter_icmp="true"
+    if [ -f "${STORE}" ]; then
+        tcp_ports="$(sanitize_ports "$(jq -r '.zapret.tcp_ports // "80,443"' "${STORE}")" "80,443")"
+        udp_ports="$(sanitize_ports "$(jq -r '.zapret.udp_ports // "443"' "${STORE}")" "443")"
+        disable_ipv6="$(jq -r 'if .zapret.disable_ipv6 == false then "false" else "true" end' "${STORE}")"
+        filter_icmp="$(jq -r 'if .zapret.filter_icmp == false then "false" else "true" end' "${STORE}")"
+    fi
+
+    local tcp_set="${tcp_ports//,/, }"
+    local udp_set="${udp_ports//,/, }"
+    local ipv6_drop=""
+    if [ "${disable_ipv6}" = "true" ]; then
+        ipv6_drop="        oifname \"${wan_egress}\" ip6 nexthdr tcp tcp dport { ${tcp_set} } return"
+    fi
+    local icmp_rule=""
+    if [ "${filter_icmp}" = "true" ]; then
+        icmp_rule="        iifname \"${wan_egress}\" icmp type time-exceeded drop"
+    fi
+
+    # Always use `queue num 200 bypass` and skip packets marked 0x40000000 by nfqws
+    cat > "${NFT_FILE}" <<EOF
+#!/usr/sbin/nft -f
+table inet r28s_zapret
+delete table inet r28s_zapret
+
+table inet r28s_zapret {
+    chain postrouting {
+        type filter hook postrouting priority mangle; policy accept;
+        meta mark & ${DESYNC_MARK} != 0 return
+        ip daddr { 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 } return
+${ipv6_drop}
+        oifname "${wan_egress}" tcp dport { ${tcp_set} } ct original packets 1-12 queue num ${QNUM} bypass
+        oifname "${wan_egress}" udp dport { ${udp_set} } ct original packets 1-12 queue num ${QNUM} bypass
+    }
+
+    chain prerouting {
+        type filter hook prerouting priority filter; policy accept;
+${icmp_rule}
+        iifname "${wan_egress}" tcp sport { ${tcp_set} } ct reply packets 1-3 queue num ${QNUM} bypass
+    }
+}
+EOF
+    nft -c -f "${NFT_FILE}"
+    nft -f "${NFT_FILE}"
+}
+
+cmd_status() {
+    local installed="false" version="" running="false" pid=0 nft_act="false"
+    local active_strat="general" mode_filter="hostlist" log_tail=""
+
+    if [ -x "${NFQWS_BIN}" ]; then
+        installed="true"
+        version="$("${NFQWS_BIN}" --version 2>&1 | head -n1 | cut -c1-64 || echo "v72.13")"
+    fi
+    if p="$(nfqws_pid)"; then
+        running="true"
+        pid="${p}"
+    fi
+    zapret_nft_active && nft_act="true"
+    if [ -f "${STORE}" ]; then
+        active_strat="$(jq -r '.zapret.active_strategy // "general"' "${STORE}" 2>/dev/null || echo "general")"
+        mode_filter="$(jq -r '.zapret.mode_filter // "hostlist"' "${STORE}" 2>/dev/null || echo "hostlist")"
+    fi
+    [ -r "${LOGFILE}" ] && log_tail="$(tail -n 30 "${LOGFILE}" 2>/dev/null || true)"
+
+    jq -n \
+        --argjson installed "${installed}" \
+        --arg version "${version}" \
+        --argjson running "${running}" \
+        --argjson pid "${pid}" \
+        --argjson nft_active "${nft_act}" \
+        --arg active_strategy "${active_strat}" \
+        --arg mode_filter "${mode_filter}" \
+        --arg log_tail "${log_tail}" \
+        '{
+            installed: $installed,
+            version: $version,
+            running: $running,
+            pid: $pid,
+            nft_active: $nft_active,
+            active_strategy: $active_strategy,
+            mode_filter: $mode_filter,
+            log_tail: $log_tail
+        }'
+}
+
+cmd_stop() {
+    remove_nft
+    if [ -f "${PIDFILE}" ]; then
+        start-stop-daemon --stop --pidfile "${PIDFILE}" --retry=TERM/3/KILL/2 >/dev/null 2>&1 || true
+        rm -f "${PIDFILE}"
+    fi
+    pkill -x nfqws >/dev/null 2>&1 || true
+}
+
+cmd_start() {
+    [ -x "${NFQWS_BIN}" ] || { echo "ERROR: nfqws binary is not installed at ${NFQWS_BIN}" >&2; exit 1; }
+    cmd_stop
+    seed_lists
+
+    local active_strat="general" mode_filter="hostlist" apply_fw="true"
+    if [ -f "${STORE}" ]; then
+        active_strat="$(jq -r '.zapret.active_strategy // "general"' "${STORE}")"
+        mode_filter="$(jq -r '.zapret.mode_filter // "hostlist"' "${STORE}")"
+        apply_fw="$(jq -r 'if .zapret.apply_fw == false then "false" else "true" end' "${STORE}")"
+    fi
+
+    local strat_str
+    strat_str="$(build_strategy_args "${active_strat}")"
+    local -a strat_args=()
+    read -ra strat_args <<< "${strat_str}"
+
+    local -a filter_args=()
+    case "${mode_filter}" in
+        hostlist)
+            filter_args+=( --hostlist="${DATA_DIR}/hosts-user.txt" )
+            [ -s "${DATA_DIR}/hosts-exclude.txt" ] && filter_args+=( --hostlist-exclude="${DATA_DIR}/hosts-exclude.txt" )
+            ;;
+        autohostlist)
+            touch "${DATA_DIR}/autohostlist.txt"
+            filter_args+=( --hostlist-auto="${DATA_DIR}/autohostlist.txt" --hostlist="${DATA_DIR}/hosts-user.txt" )
+            [ -s "${DATA_DIR}/hosts-exclude.txt" ] && filter_args+=( --hostlist-exclude="${DATA_DIR}/hosts-exclude.txt" )
+            ;;
+        ipset)
+            [ -s "${DATA_DIR}/ipset-user.txt" ] && filter_args+=( --ipset="${DATA_DIR}/ipset-user.txt" )
+            ;;
+        none)
+            ;;
+    esac
+
+    # Rotate log if > 256 KiB
+    if [ -f "${LOGFILE}" ] && [ "$(wc -c < "${LOGFILE}" 2>/dev/null || echo 0)" -gt 262144 ]; then
+        tail -n 200 "${LOGFILE}" > "${LOGFILE}.tmp" && mv -f "${LOGFILE}.tmp" "${LOGFILE}"
+    fi
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting nfqws (strategy=${active_strat}, mode=${mode_filter})" >> "${LOGFILE}"
+
+    start-stop-daemon --start --background --make-pidfile --pidfile "${PIDFILE}" \
+        --stdout "${LOGFILE}" --stderr "${LOGFILE}" \
+        --exec "${NFQWS_BIN}" -- \
+        --qnum="${QNUM}" \
+        --dpi-desync-fwmark="${DESYNC_MARK}" \
+        "${filter_args[@]}" \
+        "${strat_args[@]}" </dev/null >/dev/null 2>&1
+
+    sleep 1
+    if ! nfqws_pid >/dev/null; then
+        remove_nft
+        echo "ERROR: nfqws failed to start:" >&2
+        tail -n 25 "${LOGFILE}" >&2 || true
+        exit 1
+    fi
+
+    if [ "${apply_fw}" = "true" ]; then
+        if ! apply_nft; then
+            cmd_stop
+            echo "ERROR: failed to apply nftables NFQUEUE rules for Zapret" >&2
+            exit 1
+        fi
+    fi
+
+    cmd_status
+}
+
+CMD="${1:-status}"
+case "${CMD}" in
+    status)  cmd_status ;;
+    start)   cmd_start ;;
+    stop)    cmd_stop; cmd_status ;;
+    restart) cmd_start ;;
+    apply)   if nfqws_pid >/dev/null; then cmd_start; else cmd_status; fi ;;
+    *)
+        echo "Usage: $0 {status|start|stop|restart|apply}" >&2
+        exit 1
+        ;;
+esac

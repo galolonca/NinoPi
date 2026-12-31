@@ -72,11 +72,33 @@ const IPFIRE_GEO_COUNTRIES = [
   ["PK", "Пакистан (PK)"], ["NG", "Нигерия (NG)"], ["EG", "Египет (EG)"], ["MX", "Мексика (MX)"],
 ];
 
-const BUILTIN_ZAPRET_STRATS = [
-  { id: "general", name: "general", desc: "Базовая универсальная стратегия DPI-обхода", args: "--filter-tcp=443 --dpi-desync=fake,split2" },
-  { id: "simple-fake", name: "SIMPLE FAKE", desc: "Простой fake-пакет для YouTube/Discord", args: "--filter-tcp=80,443 --dpi-desync=fake" },
-  { id: "alt-quic", name: "ALT + QUIC", desc: "TCP multisplit + UDP 443 fake", args: "--filter-tcp=443 --dpi-desync=multisplit --new --filter-udp=443 --dpi-desync=fake" },
+const VPN_AD_CATS = [
+  { id: "ads_all", name: "Category-Ads-All (SagerNet)", desc: "Основной универсальный список рекламы и баннеров" },
+  { id: "adguard", name: "AdGuard DNS Filter", desc: "Фильтр рекламы, трекеров и мобильных SDK от AdGuard" },
+  { id: "telemetry", name: "Telemetry", desc: "Аналитика, сбор телеметрии ОС и приложений" },
+  { id: "win_spy", name: "Windows Spy / Telemetry", desc: "Телеметрия Microsoft Windows" },
+  { id: "porn", name: "Adult / 18+", desc: "Блокировка сайтов для взрослых" },
+  { id: "social", name: "Social Media (!CN)", desc: "Блокировка зарубежных соцсетей (опционально)" },
 ];
+
+const BUILTIN_ZAPRET_STRATS = [
+  { id: "general", name: "general", desc: "Универсальная: TCP 80 fake,split2 + TLS 443 fake,multisplit + QUIC fake", args: "--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --new --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,midsld --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin" },
+  { id: "youtube-discord", name: "YouTube + Discord", desc: "TLS sniext+1 + QUIC + Discord UDP discovery 50000-50100", args: "--filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=8 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin --new --filter-udp=50000-50100 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-unknown-udp=${FAKE_DIR}/discord-ip-discovery-with-port.bin" },
+  { id: "simple-fake", name: "SIMPLE FAKE", desc: "Простой fake-пакет (autottl=2, md5sig)", args: "--filter-tcp=80,443 --dpi-desync=fake --dpi-desync-fooling=md5sig --dpi-desync-autottl=2" },
+  { id: "alt-multisplit", name: "ALT Multisplit", desc: "TCP multisplit + seqovl=2 + UDP 443 QUIC fake", args: "--filter-tcp=443 --dpi-desync=multisplit --dpi-desync-split-seqovl=2 --dpi-desync-split-pos=1,midsld --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=4 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin" },
+  { id: "fakedsplit-badseq", name: "FakedSplit (badseq)", desc: "TCP 443 fakedsplit с fake-TLS VK", args: "--filter-tcp=443 --dpi-desync=fakedsplit --dpi-desync-fooling=badseq --dpi-desync-repeats=4 --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_vk_com.bin" },
+];
+
+let vpnClientRoutes = [];
+let vpnAdCats = [];
+
+function fmtBytesShort(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+  return (n / 1073741824).toFixed(2) + " GB";
+}
 
 function esc(v) {
   return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -627,10 +649,117 @@ function renderVPNClient() {
 
   renderManualProfiles(st);
   renderSubscriptions(st);
+  renderAdFilter(st.ad_filter || {}, vcData.rules_status || []);
   renderVCSettings(st.settings || {});
   renderVCCores(vcData.cores || []);
   renderRouteProfiles(st);
+  renderClientRoutes(st.client_routes || []);
   renderZapret(st.zapret || {});
+  loadVPNLive();
+}
+
+function renderAdFilter(af, rulesStatus) {
+  if (!$("vc-ad-enabled")) return;
+  $("vc-ad-enabled").checked = !!af.enabled;
+  $("vc-ad-dnsmasq").checked = af.apply_dnsmasq !== false;
+  vpnAdCats = Array.isArray(af.categories) ? af.categories.slice() : [];
+  $("vc-ad-block").value = (af.custom_block || []).join("\n");
+  $("vc-ad-allow").value = (af.custom_allow || []).join("\n");
+  const statusMap = {};
+  (rulesStatus || []).forEach((r) => { statusMap[r.tag] = r; });
+  const box = $("vc-ad-cats");
+  box.innerHTML = "";
+  VPN_AD_CATS.forEach((cat) => {
+    const st = statusMap["adblock-" + cat.id];
+    const lbl = document.createElement("label");
+    lbl.className = "card";
+    lbl.style.cssText = "padding:10px;margin:0;cursor:pointer;display:flex;gap:10px;align-items:flex-start";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = vpnAdCats.includes(cat.id);
+    cb.onchange = () => {
+      if (cb.checked) { if (!vpnAdCats.includes(cat.id)) vpnAdCats.push(cat.id); }
+      else { vpnAdCats = vpnAdCats.filter((x) => x !== cat.id); }
+    };
+    const info = document.createElement("div");
+    const badge = st && st.installed
+      ? `<span class="badge ok">${fmtBytesShort(st.size)}</span>`
+      : `<span class="badge">не скачана</span>`;
+    info.innerHTML = `<div class="row between" style="margin:0;gap:6px"><strong>${esc(cat.name)}</strong>${badge}</div><div class="small muted">${esc(cat.desc)}</div>`;
+    lbl.append(cb, info);
+    box.appendChild(lbl);
+  });
+}
+
+function renderClientRoutes(list) {
+  vpnClientRoutes = Array.isArray(list) ? list.map((x) => ({ ...x })) : [];
+  const tb = $("cr-tbody");
+  if (!tb) return;
+  const leases = (lastSys && Array.isArray(lastSys.leases)) ? lastSys.leases : [];
+  const knownIPs = new Set(vpnClientRoutes.map((r) => r.ip));
+  const combined = vpnClientRoutes.slice();
+  leases.forEach((l) => {
+    if (l.ip && !knownIPs.has(l.ip)) {
+      combined.push({ ip: l.ip, name: l.host || l.ip, action: "default", _fromLease: true });
+    }
+  });
+  if (!combined.length) {
+    tb.innerHTML = `<tr><td colspan="4" class="muted">Нет устройств — добавьте IP выше</td></tr>`;
+    return;
+  }
+  tb.innerHTML = "";
+  combined.forEach((r) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td><strong>${esc(r.name || r.ip)}</strong>${r._fromLease ? ' <span class="badge">DHCP</span>' : ""}</td><td><code>${esc(r.ip)}</code></td><td></td><td></td>`;
+    const sel = document.createElement("select");
+    sel.innerHTML = `<option value="default">По умолчанию</option><option value="proxy">Через VPN</option><option value="direct">Напрямую</option><option value="block">Блокировать</option>`;
+    sel.value = r.action || "default";
+    sel.onchange = () => {
+      const idx = vpnClientRoutes.findIndex((x) => x.ip === r.ip);
+      if (sel.value === "default") {
+        if (idx >= 0) vpnClientRoutes.splice(idx, 1);
+      } else {
+        if (idx >= 0) vpnClientRoutes[idx].action = sel.value;
+        else vpnClientRoutes.push({ ip: r.ip, name: r.name || r.ip, action: sel.value });
+      }
+    };
+    tr.children[2].appendChild(sel);
+    if (!r._fromLease) {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn sm danger";
+      del.textContent = "×";
+      del.onclick = () => {
+        vpnClientRoutes = vpnClientRoutes.filter((x) => x.ip !== r.ip);
+        renderClientRoutes(vpnClientRoutes);
+      };
+      tr.children[3].appendChild(del);
+    }
+    tb.appendChild(tr);
+  });
+}
+
+async function loadVPNLive() {
+  try {
+    const lv = await api("/api/vpnclient/live");
+    const ifaces = Array.isArray(lv.interfaces) ? lv.interfaces : [];
+    const activeIf = ifaces.find((x) => x.up && (x.iface === "tun0" || x.iface === "wg0" || x.iface === "awg0" || x.iface === "tun1"));
+    if ($("vpn-bar-rxtx")) {
+      $("vpn-bar-rxtx").textContent = activeIf
+        ? ` • ${activeIf.iface}: ↓${fmtBytesShort(activeIf.rx_bytes)} / ↑${fmtBytesShort(activeIf.tx_bytes)}`
+        : "";
+    }
+    if ($("vpn-live-log")) $("vpn-live-log").textContent = lv.singbox_log || "(лог sing-box пуст)";
+    if ($("ovpn-live-log")) $("ovpn-live-log").textContent = lv.openvpn_log || "(лог OpenVPN пуст)";
+    if ($("zp-log")) $("zp-log").textContent = lv.zapret_log || "(лог Zapret пуст)";
+    const fmtHS = (hs) => {
+      if (!hs || !hs.active) return "";
+      const ago = hs.handshake > 0 ? `${Math.max(0, Math.floor(Date.now() / 1000) - hs.handshake)}с назад` : "ожидание handshake";
+      return `Handshake: ${ago} • ↓${fmtBytesShort(hs.rx_bytes)} / ↑${fmtBytesShort(hs.tx_bytes)}`;
+    };
+    if ($("wg-live-info")) $("wg-live-info").textContent = fmtHS(lv.wg);
+    if ($("awg-live-info")) $("awg-live-info").textContent = fmtHS(lv.awg);
+  } catch { /* ignore */ }
 }
 
 function renderManualProfiles(st) {
@@ -796,18 +925,20 @@ function renderSubscriptions(st) {
 
 function renderVCSettings(s) {
   $("vc-set-engine").value = s.engine || "sing-box";
+  if ($("vc-set-awg-engine")) $("vc-set-awg-engine").value = s.awg_engine || "userspace";
   $("vc-set-scope").value = s.route_scope || "shared";
   $("vc-set-routelan").checked = !!s.route_lan;
   $("vc-set-dnshijack").checked = s.dns_hijack !== false;
+  if ($("vc-set-killswitch")) $("vc-set-killswitch").checked = !!s.kill_switch;
   $("vc-set-socks").value = s.socks_port || 10808;
   $("vc-set-http").value = s.http_port || 10809;
   $("vc-set-tproxy").value = s.tproxy_port || 12345;
   $("vc-set-dnsport").value = s.dns_port || 1053;
-  $("vc-set-ds").value = s.domain_strategy || "IPIfNonMatch";
+  $("vc-set-ds").value = s.domain_strategy || "prefer_ipv4";
   $("vc-set-priv").value = s.private_outbound || "direct";
   $("vc-set-dns").value = s.dns_servers || "1.1.1.1, 8.8.8.8";
-  $("vc-set-stack").value = s.tun_stack || "system";
-  $("vc-set-mtu").value = String(s.tun_mtu || 1500);
+  $("vc-set-stack").value = s.tun_stack || "mixed";
+  $("vc-set-mtu").value = String(s.tun_mtu || 1400);
   $("vc-set-autoif").checked = s.auto_detect_iface !== false;
   $("vc-set-strict").checked = !!s.tun_strict_route;
 }
@@ -866,6 +997,8 @@ function renderRouteProfiles(st) {
   $("rp-direct").value = cur.direct || "";
   $("rp-proxy").value = cur.proxy || "";
   $("rp-block").value = cur.block || "";
+  const gpSet = new Set(Array.isArray(cur.geo_presets) ? cur.geo_presets : []);
+  document.querySelectorAll(".rp-geo-cb").forEach((cb) => { cb.checked = gpSet.has(cb.value); });
   advRules = Array.isArray(cur.advanced) ? JSON.parse(JSON.stringify(cur.advanced)) : [];
   advSel = advRules.length ? 0 : -1;
   renderAdvRules();
@@ -909,9 +1042,19 @@ function renderAdvRules() {
 }
 
 function renderZapret(z) {
-  const inst = !!vcData.zapret_installed;
-  $("zp-status-badge").textContent = inst ? `установлен (${vcData.zapret_version})` : "nfqws2 не установлен (доступен sing-box)";
-  $("zp-status-badge").className = "badge " + (inst ? "ok" : "");
+  const zp = vcData.zapret || {};
+  const inst = !!vcData.zapret_installed || !!zp.installed;
+  const run = !!vcData.zapret_running || !!zp.running;
+  const nftOn = !!zp.nft_active;
+  const bar = $("zp-status-bar");
+  if (bar) { bar.classList.toggle("on", run); bar.classList.toggle("off", !run); }
+  $("zp-status-badge").textContent = !inst ? "nfqws не установлен" : (run ? `работает (PID ${zp.pid || "?"})` : `остановлен (${vcData.zapret_version || "v72.13"})`);
+  $("zp-status-badge").className = "badge " + (run ? "ok" : "");
+  if ($("zp-nft-badge")) {
+    $("zp-nft-badge").textContent = nftOn ? "NFQUEUE: активен" : "NFQUEUE: выкл.";
+    $("zp-nft-badge").className = "badge " + (nftOn ? "ok" : "");
+  }
+  if ($("zp-log") && zp.log_tail) $("zp-log").textContent = zp.log_tail;
   $("zp-auto").checked = !!z.auto_start;
   $("zp-fw").checked = z.apply_fw !== false;
   $("zp-no6").checked = z.disable_ipv6 !== false;
@@ -1151,7 +1294,7 @@ function renderDocker(d) {
     badge.className = "badge " + (d.running ? "ok" : "");
   }
   if (meta) {
-    meta.textContent = `cgroups v2: ${d.cgroups_mounted ? "OK" : "НЕТ"} • containerd: ${d.containerd_running ? "OK" : "выкл."} • драйвер: ${d.storage_driver || "overlay2"} • контейнеров: ${d.containers_running || 0}/${d.containers_total || 0} • образов: ${d.images_count || 0}${d.disk_usage ? " • " + d.disk_usage : ""}`;
+    meta.textContent = `sysfs: ${d.sysfs_mounted === false ? "НЕТ" : "OK"} • cgroups v2: ${d.cgroups_mounted ? "OK" : "НЕТ"} • containerd: ${d.containerd_running ? "OK" : "выкл."} • драйвер: ${d.storage_driver || "overlay2"} • контейнеров: ${d.containers_running || 0}/${d.containers_total || 0} • образов: ${d.images_count || 0}${d.disk_usage ? " • " + d.disk_usage : ""}`;
   }
   if (auto) auto.checked = !!d.autostart;
   const dHint = $("and-docker-hint");
@@ -1640,19 +1783,45 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-refresh-android").onclick = loadAndroid;
   $("btn-refresh-vpn").onclick = () => { loadVPNClient(); loadNativeVPN(); };
   $("btn-vpn-bar-refresh").onclick = loadVPNClient;
+  $("btn-vpn-log-toggle").onclick = () => { $("vpn-live-log").classList.toggle("hidden"); loadVPNLive(); };
+  $("btn-vpn-extip").onclick = async () => {
+    const b = $("vpn-bar-extip");
+    b.textContent = "...";
+    try {
+      const r = await api("/api/vpnclient/extip", { method: "POST" });
+      b.textContent = r.ip ? `${r.ip}${r.country_code ? " (" + r.country_code + ")" : ""} • ${r.via || ""}` : "недоступно";
+      b.className = "badge " + (r.ip ? "ok" : "");
+    } catch (e) { b.textContent = "ошибка"; toast(e.message, true); }
+  };
   $("btn-vpn-bar-disc").onclick = async () => {
     await api("/api/vpnclient/manual", { method: "POST", body: { action: "disconnect" } });
     toast("Отключено");
     loadVPNClient();
   };
 
-  // Manual VPN profiles
+  // Manual VPN profiles (supports batch multiline import)
   $("btn-vc-man-add").onclick = async () => {
     try {
-      await api("/api/vpnclient/manual", { method: "POST", body: { action: "add", name: $("vc-man-name").value, uri: $("vc-man-uri").value } });
+      const r = await api("/api/vpnclient/manual", { method: "POST", body: { action: "add", name: $("vc-man-name").value, uri: $("vc-man-uri").value } });
       $("vc-man-name").value = "";
       $("vc-man-uri").value = "";
-      toast("Конфиг добавлен");
+      toast(`Добавлено конфигов: ${r.added || 1}`);
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-vc-man-pingall").onclick = async () => {
+    toast("Пинг всех профилей...");
+    try {
+      const r = await api("/api/vpnclient/manual", { method: "POST", body: { action: "ping-all" } });
+      toast(`Доступно: ${r.online} / ${r.total}`);
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-vc-man-auto").onclick = async () => {
+    toast("Подключение в режиме авто-выбора (Failover)...");
+    try {
+      const r = await api("/api/vpnclient/manual", { method: "POST", body: { action: "connect-auto" } });
+      toast(`Failover активен (узлов: ${r.nodes})`);
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
   };
@@ -1685,6 +1854,26 @@ document.addEventListener("DOMContentLoaded", async () => {
       loadVPNClient();
     } catch (e) { toast(e.message, true); }
   };
+  $("btn-vc-sub-pingall").onclick = async () => {
+    const id = $("vc-sub-select").value;
+    if (!id) return;
+    toast("Пинг всех узлов подписки...");
+    try {
+      const r = await api("/api/vpnclient/sub", { method: "POST", body: { action: "ping-all", sub_id: id } });
+      toast(`Доступно: ${r.online} / ${r.total}`);
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-vc-sub-auto").onclick = async () => {
+    const id = $("vc-sub-select").value;
+    if (!id) return;
+    toast("Подключение в режиме Failover...");
+    try {
+      const r = await api("/api/vpnclient/sub", { method: "POST", body: { action: "connect-auto", sub_id: id } });
+      toast(`Failover активен (узлов: ${r.nodes})`);
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
+  };
   $("btn-vc-sub-del").onclick = async () => {
     const id = $("vc-sub-select").value;
     if (!id || !confirm("Удалить подписку?")) return;
@@ -1692,13 +1881,39 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadVPNClient();
   };
 
+  // VPN Ad-Filter
+  $("btn-vc-ad-save").onclick = async () => {
+    const af = {
+      enabled: $("vc-ad-enabled").checked,
+      apply_dnsmasq: $("vc-ad-dnsmasq").checked,
+      categories: vpnAdCats,
+      custom_block: $("vc-ad-block").value.split("\n").map((s) => s.trim()).filter(Boolean),
+      custom_allow: $("vc-ad-allow").value.split("\n").map((s) => s.trim()).filter(Boolean),
+    };
+    try {
+      await api("/api/vpnclient/adfilter", { method: "POST", body: { action: "save", ad_filter: af } });
+      toast("Фильтры рекламы VPN применены");
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("btn-vc-ad-sync").onclick = async () => {
+    toast("Загрузка баз фильтров (.srs)...");
+    try {
+      const r = await api("/api/vpnclient/adfilter", { method: "POST", body: { action: "sync" } });
+      toast(`Базы обновлены: ${r.synced || 0} OK, ${r.failed || 0} ошибок`);
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
+  };
+
   // VPN Client Settings
   $("btn-vc-set-save").onclick = async () => {
     const settings = {
       engine: $("vc-set-engine").value,
+      awg_engine: $("vc-set-awg-engine").value,
       route_scope: $("vc-set-scope").value,
       route_lan: $("vc-set-routelan").checked,
       dns_hijack: $("vc-set-dnshijack").checked,
+      kill_switch: $("vc-set-killswitch").checked,
       socks_port: Number($("vc-set-socks").value) || 10808,
       http_port: Number($("vc-set-http").value) || 10809,
       tproxy_port: Number($("vc-set-tproxy").value) || 12345,
@@ -1710,7 +1925,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       domain_resolver: "dns-direct",
       auto_detect_iface: $("vc-set-autoif").checked,
       tun_stack: $("vc-set-stack").value,
-      tun_mtu: Number($("vc-set-mtu").value) || 1500,
+      tun_mtu: Number($("vc-set-mtu").value) || 1400,
       tun_strict_route: $("vc-set-strict").checked,
     };
     try { await api("/api/vpnclient/settings", { method: "POST", body: settings }); toast("Настройки VPN-клиента сохранены"); loadVPNClient(); }
@@ -1741,6 +1956,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   $("btn-rp-save").onclick = async () => {
     syncAdvFromEditor();
+    const geoPresets = Array.from(document.querySelectorAll(".rp-geo-cb:checked")).map((cb) => cb.value);
     const profile = {
       id: rpEditId,
       name: $("rp-edit-name").value.trim() || "Profile",
@@ -1748,13 +1964,54 @@ document.addEventListener("DOMContentLoaded", async () => {
       direct: $("rp-direct").value,
       proxy: $("rp-proxy").value,
       block: $("rp-block").value,
+      geo_presets: geoPresets,
       advanced: advRules,
     };
     try { await api("/api/vpnclient/routes", { method: "POST", body: { action: "save", profile } }); toast("Профиль сохранён"); loadVPNClient(); }
     catch (e) { toast(e.message, true); }
   };
+  $("btn-rp-sync-geo").onclick = async () => {
+    toast("Скачивание GeoSite/GeoIP баз (.srs)...");
+    try {
+      const r = await api("/api/vpnclient/adfilter", { method: "POST", body: { action: "sync-geo" } });
+      toast(`Geo-базы: ${r.synced || 0} OK, ${r.failed || 0} ошибок`);
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
+  };
 
-  // Zapret actions
+  // Per-device split tunneling
+  $("btn-cr-add").onclick = () => {
+    const ip = $("cr-add-ip").value.trim();
+    const name = $("cr-add-name").value.trim() || ip;
+    const action = $("cr-add-action").value;
+    if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) { toast("Некорректный IPv4 адрес", true); return; }
+    const idx = vpnClientRoutes.findIndex((x) => x.ip === ip);
+    if (idx >= 0) vpnClientRoutes[idx] = { ip, name, action };
+    else vpnClientRoutes.push({ ip, name, action });
+    $("cr-add-ip").value = "";
+    $("cr-add-name").value = "";
+    renderClientRoutes(vpnClientRoutes);
+  };
+  $("btn-cr-save").onclick = async () => {
+    try {
+      await api("/api/vpnclient/clients", { method: "POST", body: { routes: vpnClientRoutes } });
+      toast("Маршрутизация по устройствам применена");
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  // Zapret actions (real nfqws control)
+  const zpAct = (action, label) => async () => {
+    toast(`Zapret: ${label}...`);
+    try {
+      await api("/api/vpnclient/zapret", { method: "POST", body: { action } });
+      toast(`Zapret: ${label} — OK`);
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); loadVPNLive(); }
+  };
+  $("btn-zp-start").onclick = zpAct("start", "запуск");
+  $("btn-zp-stop").onclick = zpAct("stop", "остановка");
+  $("btn-zp-restart").onclick = zpAct("restart", "перезапуск");
   $("btn-zp-save-main").onclick = async () => {
     await api("/api/vpnclient/zapret", { method: "POST", body: { action: "save-main", config: {
       auto_start: $("zp-auto").checked, apply_fw: $("zp-fw").checked, disable_ipv6: $("zp-no6").checked,
@@ -1837,7 +2094,33 @@ document.addEventListener("DOMContentLoaded", async () => {
     catch (e) { toast(e.message, true); }
   };
 
-  // Native VPN raw editors
+  // Native VPN raw editors + file import + WG keygen
+  const bindImport = (fileId, areaId) => {
+    const inp = $(fileId);
+    if (!inp) return;
+    inp.onchange = () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      const r = new FileReader();
+      r.onload = () => { $(areaId).value = String(r.result || ""); toast(`Импортирован: ${f.name}`); inp.value = ""; };
+      r.readAsText(f);
+    };
+  };
+  bindImport("imp-wg-file", "cfg-wg");
+  bindImport("imp-awg-file", "cfg-awg");
+  bindImport("imp-ovpn-file", "cfg-ovpn");
+  $("btn-wg-genkey").onclick = async () => {
+    try {
+      const k = await api("/api/vpn", { method: "POST", body: { action: "wg-genkey" } });
+      if (!$("cfg-wg").value.trim()) {
+        $("cfg-wg").value = `[Interface]\nPrivateKey = ${k.private_key}\nAddress = 10.66.66.2/32\nDNS = 1.1.1.1\n\n# PublicKey = ${k.public_key}\n[Peer]\nPublicKey = SERVER_PUBLIC_KEY\nEndpoint = SERVER_IP:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n`;
+      } else {
+        prompt("Сгенерированный PrivateKey (PublicKey: " + k.public_key + "):", k.private_key);
+      }
+      toast("Ключи WireGuard сгенерированы");
+    } catch (e) { toast(e.message, true); }
+  };
+
   document.querySelectorAll("[data-vpn]").forEach((b) => {
     b.onclick = async () => {
       const action = b.dataset.vpn;

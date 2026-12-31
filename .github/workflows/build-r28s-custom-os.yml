@@ -40,10 +40,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Go 1.23
+      - name: Setup Go 1.25
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version: "1.25"
           cache: false
 
       - name: Install build dependencies
@@ -100,7 +100,7 @@ jobs:
               --compress \
               --xz-level "${{ inputs.xz_level }}"
 
-      - name: Verify image (11 read-only checks)
+      - name: Verify image (12 read-only checks)
         run: |
           sudo env \
             COS_WORK_DIR="${COS_WORK_DIR}" \

@@ -183,16 +183,22 @@
               <strong data-i18n="vpn_status_label">Статус VPN</strong>:
               <span id="vpn-bar-state" class="badge">Отключено</span>
               <span id="vpn-bar-node" class="muted small"></span>
+              <span id="vpn-bar-rxtx" class="muted small"></span>
+              <span id="vpn-bar-extip" class="badge" style="margin-left:6px"></span>
             </div>
-            <div class="row gap" style="margin-top:0">
+            <div class="row wrap gap" style="margin-top:0">
+              <button class="btn sm" id="btn-vpn-extip" data-i18n="vpn_check_ip">Проверить IP</button>
+              <button class="btn sm" id="btn-vpn-log-toggle" data-i18n="vpn_log_btn">Лог</button>
               <button class="btn danger hidden" id="btn-vpn-bar-disc" data-i18n="disconnect">Отключиться</button>
               <button class="btn" id="btn-vpn-bar-refresh" data-i18n="refresh">Обновить</button>
             </div>
           </div>
+          <pre id="vpn-live-log" class="console hidden" style="margin-bottom:10px;max-height:180px"></pre>
 
           <div class="vless-book-tabs">
             <button class="vless-book-btn active" data-ossub="manual" data-i18n="vpn_sub_manual">Добавленные VPN конфиги</button>
             <button class="vless-book-btn" data-ossub="service" data-i18n="vpn_sub_service">Добавленные сторонние сервисы</button>
+            <button class="vless-book-btn" data-ossub="adfilter" data-i18n="vpn_sub_adfilter">Фильтр рекламы</button>
             <button class="vless-book-btn" data-ossub="settings" data-i18n="vpn_sub_settings">Настройки</button>
             <button class="vless-book-btn" data-ossub="cores" data-i18n="vpn_sub_cores">Ядра / Обновление</button>
           </div>
@@ -204,10 +210,10 @@
                 <h3 data-i18n="vpn_add_manual">Добавление VPN конфига</h3>
                 <div class="row wrap gap">
                   <input id="vc-man-name" placeholder="Название (необязательно)" style="width:220px" />
-                  <input id="vc-man-uri" class="grow" placeholder="vless://... / trojan://... / ss://... / hy2://... / vmess://..." />
+                  <textarea id="vc-man-uri" class="grow" rows="2" placeholder="vless://... / trojan://... / ss://... / hy2://... / vmess://... / tuic://... / wireguard://... / socks5://... (можно списком по строкам)"></textarea>
                   <button class="btn primary" id="btn-vc-man-add" data-i18n="add">Добавить</button>
                 </div>
-                <p class="muted small" style="margin:6px 0 0">Поддерживаются VLESS (TCP/WS/gRPC/HTTPUpgrade/REALITY), Trojan, Shadowsocks, Hysteria2, VMess.</p>
+                <p class="muted small" style="margin:6px 0 0">Поддерживаются VLESS (TCP/WS/gRPC/HTTPUpgrade/REALITY), Trojan, Shadowsocks, Hysteria2, VMess, TUIC v5, WireGuard, SOCKS5/HTTP. Поддерживается пакетная вставка нескольких ссылок.</p>
               </div>
               <div class="card" style="margin-top:12px">
                 <div class="table-bar">
@@ -218,6 +224,8 @@
                     <option value="protocol">Сортировка: Протокол</option>
                     <option value="ping">Сортировка: Ping</option>
                   </select>
+                  <button class="btn sm" id="btn-vc-man-pingall" data-i18n="vpn_ping_all">Пинг всех</button>
+                  <button class="btn sm primary" id="btn-vc-man-auto" data-i18n="vpn_auto_failover">Авто-выбор (Failover)</button>
                 </div>
                 <div class="tbl-scroll">
                   <table class="tbl compact">
@@ -245,6 +253,8 @@
                   <div class="row wrap gap" style="margin-top:0">
                     <select id="vc-sub-select" style="min-width:240px"></select>
                     <button class="btn" id="btn-vc-sub-sync" data-i18n="refresh">Обновить</button>
+                    <button class="btn sm" id="btn-vc-sub-pingall" data-i18n="vpn_ping_all">Пинг всех</button>
+                    <button class="btn sm primary" id="btn-vc-sub-auto" data-i18n="vpn_auto_failover">Авто-выбор (Failover)</button>
                     <button class="btn danger" id="btn-vc-sub-del" data-i18n="remove">Удалить</button>
                   </div>
                   <div id="vc-sub-meta" class="muted small"></div>
@@ -272,13 +282,40 @@
               </div>
             </div>
 
+            <!-- VPN Ad-Filter -->
+            <div id="ossub-adfilter" class="ossub">
+              <div class="card">
+                <div class="row between wrap gap" style="margin-top:0;margin-bottom:10px">
+                  <h3 style="margin:0" data-i18n="vpn_adfilter_title">Фильтры рекламы и трекеров для VPN</h3>
+                  <div class="row wrap gap" style="margin-top:0">
+                    <button class="btn sm" id="btn-vc-ad-sync" data-i18n="vpn_adfilter_sync">Обновить базы (.srs)</button>
+                    <button class="btn sm primary" id="btn-vc-ad-save" data-i18n="save_apply">Сохранить и применить</button>
+                  </div>
+                </div>
+                <label class="switch"><input type="checkbox" id="vc-ad-enabled" /><span><strong>Блокировать рекламу и трекеры внутри sing-box (VLESS / Reality / Hysteria2 / TUIC)</strong></span></label>
+                <label class="switch"><input type="checkbox" id="vc-ad-dnsmasq" /><span>Также фильтровать рекламу через DNS для WireGuard / AmneziaWG / OpenVPN</span></label>
+                <div id="vc-ad-cats" class="grid-2" style="margin-top:12px"></div>
+                <div class="grid-2" style="margin-top:12px">
+                  <label>Дополнительные домены для блокировки (по строкам)<textarea id="vc-ad-block" rows="5" placeholder="ads.example.com"></textarea></label>
+                  <label>Белый список (исключения из блокировки)<textarea id="vc-ad-allow" rows="5" placeholder="good.example.com"></textarea></label>
+                </div>
+                <p class="muted small" style="margin:8px 0 0">Даже без скачивания баз <code>.srs</code> встроенный компактный список блокирует основные рекламные и телеметрийные домены. После загрузки <code>.srs</code> (AdGuard, Category-Ads-All, Telemetry, Win-Spy) фильтрация расширяется автоматически.</p>
+              </div>
+            </div>
+
             <!-- Settings -->
             <div id="ossub-settings" class="ossub">
               <div class="grid-2">
                 <div class="card">
                   <h3>Настройки VPN-клиента</h3>
                   <label>Ядро VPN-клиента
-                    <select id="vc-set-engine"><option value="sing-box">sing-box (Throne / VLESS / Reality / Hysteria2)</option></select>
+                    <select id="vc-set-engine"><option value="sing-box">sing-box 1.12 (VLESS / Reality / Hysteria2 / TUIC / WG)</option></select>
+                  </label>
+                  <label>Движок AmneziaWG
+                    <select id="vc-set-awg-engine">
+                      <option value="userspace">amneziawg-go (userspace — безопасно, без panic)</option>
+                      <option value="kernel">Модуль ядра (amneziawg.ko)</option>
+                    </select>
                   </label>
                   <label>Правила маршрутизации
                     <select id="vc-set-scope">
@@ -288,6 +325,7 @@
                   </label>
                   <label class="switch"><input type="checkbox" id="vc-set-routelan" /><span>Весь трафик сети через VPN (TUN)</span></label>
                   <label class="switch"><input type="checkbox" id="vc-set-dnshijack" /><span>Перехват DNS (hijack-dns)</span></label>
+                  <label class="switch"><input type="checkbox" id="vc-set-killswitch" /><span>Kill Switch (блокировать выход LAN мимо VPN при активном профиле)</span></label>
                   <div class="grid-2" style="margin-top:8px">
                     <label>SOCKS порт <input type="number" id="vc-set-socks" value="10808" /></label>
                     <label>HTTP порт <input type="number" id="vc-set-http" value="10809" /></label>
@@ -302,32 +340,30 @@
                   </div>
                   <label>Стратегия доменов
                     <select id="vc-set-ds">
-                      <option value="IPIfNonMatch">IPIfNonMatch</option>
-                      <option value="AsIs">AsIs</option>
-                      <option value="IPOnDemand">IPOnDemand</option>
+                      <option value="prefer_ipv4">prefer_ipv4 (рекомендуется для 1.12)</option>
+                      <option value="ipv4_only">ipv4_only</option>
+                      <option value="prefer_ipv6">prefer_ipv6</option>
                     </select>
                   </label>
                   <label>Приватные сети
                     <select id="vc-set-priv">
-                      <option value="direct">Напрямую (direct)</option>
-                      <option value="proxy">Через VPN (proxy)</option>
-                      <option value="block">Блокировать (block)</option>
+                      <option value="direct">Напрямую (direct — безопасно)</option>
                       <option value="off">Отключено</option>
                     </select>
                   </label>
-                  <label>DNS-серверы <input id="vc-set-dns" placeholder="1.1.1.1, 8.8.8.8" /></label>
+                  <label>DNS-серверы (IPv4) <input id="vc-set-dns" placeholder="1.1.1.1, 8.8.8.8" /></label>
                   <label>TUN Stack
                     <select id="vc-set-stack">
+                      <option value="mixed">mixed (рекомендуется)</option>
                       <option value="system">system (ядро, быстрее)</option>
                       <option value="gvisor">gvisor (userspace)</option>
-                      <option value="mixed">mixed</option>
                     </select>
                   </label>
                   <label>TUN MTU
-                    <select id="vc-set-mtu"><option value="1500">1500</option><option value="9000">9000</option></select>
+                    <select id="vc-set-mtu"><option value="1280">1280</option><option value="1400">1400 (рекомендуется)</option><option value="1500">1500</option><option value="9000">9000</option></select>
                   </label>
                   <label class="switch"><input type="checkbox" id="vc-set-autoif" /><span>Автоопределение интерфейса</span></label>
-                  <label class="switch"><input type="checkbox" id="vc-set-strict" /><span>Строгий маршрут (kill-switch)</span></label>
+                  <label class="switch"><input type="checkbox" id="vc-set-strict" /><span>Строгий маршрут (strict_route)</span></label>
                 </div>
               </div>
               <div class="row gap"><button class="btn primary" id="btn-vc-set-save" data-i18n="save">Сохранить</button></div>
@@ -380,6 +416,19 @@
             </div>
             <div class="vless-book-panel">
               <div id="rpsub-basic" class="rpsub active">
+                <div class="card" style="margin-bottom:10px;background:rgba(255,255,255,0.02)">
+                  <div class="row between wrap gap" style="margin-top:0">
+                    <strong>Быстрые GeoSite / GeoIP пресеты</strong>
+                    <button type="button" class="btn sm" id="btn-rp-sync-geo">Скачать Geo-базы (.srs)</button>
+                  </div>
+                  <div class="row wrap gap" style="margin-top:8px">
+                    <label class="switch" style="margin:0"><input type="checkbox" class="rp-geo-cb" value="ru_direct" /><span>РФ напрямую (ru_direct)</span></label>
+                    <label class="switch" style="margin:0"><input type="checkbox" class="rp-geo-cb" value="youtube_proxy" /><span>YouTube через VPN</span></label>
+                    <label class="switch" style="margin:0"><input type="checkbox" class="rp-geo-cb" value="discord_proxy" /><span>Discord через VPN</span></label>
+                    <label class="switch" style="margin:0"><input type="checkbox" class="rp-geo-cb" value="instagram_proxy" /><span>Instagram через VPN</span></label>
+                    <label class="switch" style="margin:0"><input type="checkbox" class="rp-geo-cb" value="openai_proxy" /><span>OpenAI через VPN</span></label>
+                  </div>
+                </div>
                 <div class="grid-3">
                   <label><span data-i18n="vpn_route_direct">Напрямую</span><textarea id="rp-direct" rows="8" placeholder="domain_suffix:.ru"></textarea></label>
                   <label><span data-i18n="vpn_route_proxy">Прокси</span><textarea id="rp-proxy" rows="8" placeholder="domain_suffix:.com"></textarea></label>
@@ -417,14 +466,47 @@
             </div>
             <div class="row gap"><button class="btn primary" id="btn-rp-save" data-i18n="save">Сохранить</button></div>
           </div>
+
+          <!-- Per-device Split Tunneling -->
+          <div class="card" style="margin-top:12px">
+            <div class="row between wrap gap" style="margin-top:0;margin-bottom:8px">
+              <h3 style="margin:0" data-i18n="vpn_clients_title">Маршрутизация по устройствам LAN (Split Tunneling)</h3>
+              <button type="button" class="btn sm primary" id="btn-cr-save" data-i18n="save_apply">Сохранить и применить</button>
+            </div>
+            <div class="row wrap gap" style="margin-top:0;margin-bottom:8px">
+              <input id="cr-add-ip" placeholder="192.168.10.50" style="width:160px" />
+              <input id="cr-add-name" placeholder="Имя (например, TV)" style="width:180px" />
+              <select id="cr-add-action">
+                <option value="proxy">Через VPN</option>
+                <option value="direct">Напрямую (без VPN)</option>
+                <option value="block">Блокировать</option>
+              </select>
+              <button type="button" class="btn sm" id="btn-cr-add" data-i18n="add">Добавить</button>
+            </div>
+            <div class="tbl-scroll">
+              <table class="tbl compact">
+                <thead><tr><th>Устройство</th><th>IP</th><th>Правило</th><th></th></tr></thead>
+                <tbody id="cr-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
 
         <!-- SUBPANEL: Zapret / Anti-DPI -->
         <div id="vpanel-zapret" class="vpanel">
           <div class="vless-vpn-bar off" id="zp-status-bar">
-            <div><strong>Zapret / nfqws2:</strong> <span id="zp-status-badge" class="badge">Не установлен</span></div>
-            <div class="muted small">Конфигурация и стратегии сохраняются на роутере</div>
+            <div>
+              <strong>Zapret (nfqws):</strong>
+              <span id="zp-status-badge" class="badge">Остановлен</span>
+              <span id="zp-nft-badge" class="badge" style="margin-left:6px">NFQUEUE: —</span>
+            </div>
+            <div class="row wrap gap" style="margin-top:0">
+              <button class="btn sm primary" id="btn-zp-start" data-i18n="start">Запустить</button>
+              <button class="btn sm danger" id="btn-zp-stop" data-i18n="stop">Остановить</button>
+              <button class="btn sm" id="btn-zp-restart" data-i18n="restart">Перезапустить</button>
+            </div>
           </div>
+          <pre id="zp-log" class="console" style="margin-bottom:10px;max-height:130px"></pre>
           <div class="vless-book-tabs">
             <button class="zp-sub-btn active" data-zpsub="main" data-i18n="vpn_zapret_main">Главное</button>
             <button class="zp-sub-btn" data-zpsub="settings" data-i18n="vpn_zapret_settings">Настройки и URL/IP</button>
@@ -486,7 +568,7 @@
               </div>
             </div>
             <div id="zpsub-info" class="zpsub">
-              <p class="muted">Zapret / nfqws2 работает поверх NFQUEUE для обхода DPI. Для работы самого VPN-клиента (VLESS / Reality / Hysteria2 / Trojan) используйте вкладку <strong>VPN Client OnServer</strong> — движок <code>sing-box</code> уже предустановлен в R28S-OS.</p>
+              <p class="muted">Zapret (<code>nfqws</code> v72.13) работает поверх NFQUEUE (<code>queue num 200 bypass</code>) для обхода DPI без блокировки трафика при остановке процесса. Для работы VPN-клиентов (VLESS / Reality / Hysteria2 / TUIC / WireGuard) используйте вкладку <strong>VPN Client OnServer</strong>.</p>
             </div>
           </div>
         </div>
@@ -496,23 +578,42 @@
           <div class="grid-2">
             <div class="card">
               <div class="row between"><h3>WireGuard (wg0)</h3><span id="badge-wg" class="badge">—</span></div>
+              <div id="wg-live-info" class="muted small" style="margin-bottom:6px"></div>
               <textarea id="cfg-wg" rows="8" placeholder="[Interface]&#10;PrivateKey = ..."></textarea>
-              <div class="row gap"><button class="btn" data-vpn="wg-save" data-i18n="save">Сохранить</button><button class="btn primary" data-vpn="wg-up" data-i18n="enable">Включить</button><button class="btn danger" data-vpn="wg-down" data-i18n="disable">Выключить</button></div>
+              <div class="row wrap gap">
+                <button class="btn" data-vpn="wg-save" data-i18n="save">Сохранить</button>
+                <button class="btn primary" data-vpn="wg-up" data-i18n="enable">Включить</button>
+                <button class="btn danger" data-vpn="wg-down" data-i18n="disable">Выключить</button>
+                <button class="btn sm" id="btn-wg-genkey">Сгенерировать ключи</button>
+                <label class="btn sm" style="margin:0;cursor:pointer">Импорт .conf<input type="file" id="imp-wg-file" accept=".conf,.txt" hidden /></label>
+              </div>
             </div>
             <div class="card">
               <div class="row between"><h3>AmneziaWG (awg0)</h3><span id="badge-awg" class="badge">—</span></div>
+              <div id="awg-live-info" class="muted small" style="margin-bottom:6px"></div>
               <textarea id="cfg-awg" rows="8" placeholder="[Interface]&#10;PrivateKey = ...&#10;Jc = 4"></textarea>
-              <div class="row gap"><button class="btn" data-vpn="awg-save" data-i18n="save">Сохранить</button><button class="btn primary" data-vpn="awg-up" data-i18n="enable">Включить</button><button class="btn danger" data-vpn="awg-down" data-i18n="disable">Выключить</button></div>
+              <div class="row wrap gap">
+                <button class="btn" data-vpn="awg-save" data-i18n="save">Сохранить</button>
+                <button class="btn primary" data-vpn="awg-up" data-i18n="enable">Включить</button>
+                <button class="btn danger" data-vpn="awg-down" data-i18n="disable">Выключить</button>
+                <label class="btn sm" style="margin:0;cursor:pointer">Импорт .conf<input type="file" id="imp-awg-file" accept=".conf,.txt" hidden /></label>
+              </div>
             </div>
             <div class="card">
               <div class="row between"><h3>sing-box (raw JSON)</h3><span id="badge-sb" class="badge">—</span></div>
               <textarea id="cfg-sb" rows="10" placeholder='{"inbounds":[],"outbounds":[]}'></textarea>
-              <div class="row gap"><button class="btn" data-vpn="singbox-save" data-i18n="save">Сохранить</button><button class="btn primary" data-vpn="singbox-start" data-i18n="start">Запустить</button><button class="btn danger" data-vpn="singbox-stop" data-i18n="stop">Остановить</button></div>
+              <div class="row wrap gap"><button class="btn" data-vpn="singbox-save" data-i18n="save">Сохранить</button><button class="btn primary" data-vpn="singbox-start" data-i18n="start">Запустить</button><button class="btn danger" data-vpn="singbox-stop" data-i18n="stop">Остановить</button></div>
             </div>
             <div class="card">
               <div class="row between"><h3>OpenVPN</h3><span id="badge-ovpn" class="badge">—</span></div>
               <textarea id="cfg-ovpn" rows="10" placeholder="client&#10;dev tun"></textarea>
-              <div class="row gap"><button class="btn" data-vpn="ovpn-save" data-i18n="save">Сохранить</button><button class="btn primary" data-vpn="ovpn-start" data-i18n="start">Запустить</button><button class="btn danger" data-vpn="ovpn-stop" data-i18n="stop">Остановить</button></div>
+              <div class="row wrap gap">
+                <button class="btn" data-vpn="ovpn-save" data-i18n="save">Сохранить</button>
+                <button class="btn primary" data-vpn="ovpn-start" data-i18n="start">Запустить</button>
+                <button class="btn danger" data-vpn="ovpn-stop" data-i18n="stop">Остановить</button>
+                <label class="btn sm" style="margin:0;cursor:pointer">Импорт .ovpn<input type="file" id="imp-ovpn-file" accept=".ovpn,.conf,.txt" hidden /></label>
+              </div>
+              <pre id="ovpn-live-log" class="console" style="margin-top:8px;max-height:110px"></pre>
             </div>
           </div>
         </div>
@@ -1141,6 +1242,7 @@
                   <option value="dnsmasq">dnsmasq</option>
                   <option value="singbox">sing-box</option>
                   <option value="openvpn">openvpn</option>
+                  <option value="zapret">zapret (Anti-DPI)</option>
                   <option value="docker">docker (демон)</option>
                   <option value="microg">microG</option>
                 </select>

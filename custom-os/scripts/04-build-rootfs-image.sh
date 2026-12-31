@@ -175,6 +175,7 @@ chroot "${MNT}" /sbin/apk add --no-cache \
     alpine-base openrc eudev eudev-openrc kmod busybox-static \
     ca-certificates tzdata bash shadow sudo openssh chrony brotli-libs \
     iproute2 iproute2-tc nftables iptables iptables-legacy ipset conntrack-tools \
+    libnetfilter_queue libnfnetlink libmnl zlib openresolv \
     ethtool bridge-utils ppp ppp-pppoe vlan iputils \
     dnsmasq hostapd wpa_supplicant iw wireless-regdb \
     wireguard-tools openvpn strongswan stunnel tor sing-box \
@@ -207,6 +208,38 @@ fi
 mkdir -p "${MNT}/usr/local/bin"
 cp -f "${W_ART}/r28s-webui" "${MNT}/usr/local/bin/r28s-webui"
 chmod 0755 "${MNT}/usr/local/bin/r28s-webui"
+if [ -s "${W_ART}/amneziawg-go" ]; then
+    cp -f "${W_ART}/amneziawg-go" "${MNT}/usr/local/bin/amneziawg-go"
+    chmod 0755 "${MNT}/usr/local/bin/amneziawg-go"
+fi
+
+# Compile & install real Zapret nfqws (v72.13) natively inside Alpine chroot
+ZAPRET_TAG="v72.13"
+ZAPRET_SRC="${COS_SRC_DIR}/zapret"
+log "Building Zapret nfqws (${ZAPRET_TAG}) inside Alpine chroot ..."
+rm -rf "${ZAPRET_SRC}" "${MNT}/tmp/zapret-build"
+git clone --depth 1 --branch "${ZAPRET_TAG}" https://github.com/bol-van/zapret.git "${ZAPRET_SRC}" 2>&1 \
+    || die "Failed to clone bol-van/zapret (${ZAPRET_TAG})"
+mkdir -p "${MNT}/tmp/zapret-build"
+cp -a "${ZAPRET_SRC}/nfq" "${MNT}/tmp/zapret-build/"
+cp -a "${ZAPRET_SRC}/files/fake" "${MNT}/tmp/zapret-build/"
+chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin sh -eu -c '
+    apk add --no-cache --virtual .zapret-build build-base libnetfilter_queue-dev libnfnetlink-dev libmnl-dev zlib-dev
+    make -C /tmp/zapret-build/nfq OPTIMIZE=-O2
+    install -D -m 0755 /tmp/zapret-build/nfq/nfqws /usr/local/bin/nfqws
+    mkdir -p /usr/local/share/zapret/fake
+    cp -a /tmp/zapret-build/fake/. /usr/local/share/zapret/fake/
+    test -x /usr/local/bin/nfqws
+    if ldd /usr/local/bin/nfqws 2>&1 | grep -q "not found"; then
+        ldd /usr/local/bin/nfqws
+        exit 1
+    fi
+    apk del .zapret-build
+    rm -rf /tmp/zapret-build
+'
+if [ "${CLEAN_SRC}" -eq 1 ]; then
+    rm -rf "${ZAPRET_SRC}"
+fi
 
 # Copy system overlay (pure LF, executable bits enforced)
 cp -af "${COS_DIR}/overlay/." "${MNT}/"
@@ -345,14 +378,14 @@ if [ -f "${MNT}/etc/rc.conf" ]; then
     fi
 fi
 
-# Configure OpenRC runlevels (cgroups/containerd/docker enabled for Android APK VPN)
-for svc in devfs dmesg cgroups udev udev-trigger udev-settle; do
+# Configure OpenRC runlevels (sysfs/procfs/cgroups/localmount/containerd/docker for Android APK VPN)
+for svc in sysfs procfs devfs dmesg cgroups udev udev-trigger udev-settle; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" sysinit >/dev/null 2>&1 || true
 done
-for svc in hwclock modules sysctl hostname bootmisc networking r28s-zram r28s-firstboot r28s-network r28s-firewall; do
+for svc in localmount hwclock modules sysctl hostname bootmisc networking r28s-zram r28s-firstboot r28s-network r28s-firewall; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot >/dev/null 2>&1 || true
 done
-for svc in sshd chronyd dnsmasq containerd docker r28s-webui r28s-vpn-watch; do
+for svc in sshd chronyd dnsmasq containerd docker r28s-webui r28s-vpn r28s-zapret r28s-vpn-watch; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" default >/dev/null 2>&1 || true
 done
 
