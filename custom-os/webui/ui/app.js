@@ -398,7 +398,8 @@ async function api(url, opts = {}) {
     const ct = res.headers.get("content-type") || "";
     const data = ct.includes("application/json") ? await res.json() : await res.text();
     if (!res.ok) {
-      throw new Error((data && data.error) || String(data) || "Ошибка запроса");
+      const msg = (data && typeof data === "object" ? (data.error || data.message || "") : String(data || "")).trim();
+      throw new Error(msg || `HTTP ${res.status} (${url})`);
     }
     return data;
   } finally {
@@ -1395,8 +1396,8 @@ function uploadAPK(file) {
       }
       finishUpload(true, "", pkg);
     } else {
-      const msg = (data && data.error) || xhr.responseText || `HTTP ${xhr.status}`;
-      finishUpload(false, String(msg).trim(), "");
+      const msg = (data && typeof data === "object" ? (data.error || data.message || "") : String(data || xhr.responseText || "")).trim();
+      finishUpload(false, msg || `HTTP ${xhr.status} (/api/android/apk)`, "");
     }
   };
 

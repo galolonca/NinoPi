@@ -308,8 +308,8 @@ func main() {
 		Addr:              *listenAddr,
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       5 * time.Minute,
-		WriteTimeout:      5 * time.Minute,
+		ReadTimeout:       6 * time.Minute,
+		WriteTimeout:      6 * time.Minute,
 		IdleTimeout:       60 * time.Second,
 	}
 

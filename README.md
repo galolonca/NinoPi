@@ -1,4 +1,4 @@
-# R28S-OS v2.1.3 — кастомная роутерная ОС для NanoPi R28S
+# R28S-OS v2.1.4 — кастомная роутерная ОС для NanoPi R28S
 
 Облегчённая автономная роутерная операционная система для **FriendlyElec NanoPi R28S (Rockchip RK3528A, 1 ГБ ОЗУ)** на базе **Alpine Linux v3.23 (`aarch64`)**, оптимизированного ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`** и единой веб-панели на **Go 1.25** (`r28s-webui`).
 
@@ -73,6 +73,10 @@
   - устранена ошибка BusyBox `mktemp: : Invalid argument` в `r28s-androidctl` и `r28s-vpnctl` (плюс регресс-проверка в Check 10);
   - исправлена маршрутизация `sing-box 1.12` (стек `gvisor` по умолчанию, отказ от само-маскарадинга `tun0`, ранний forward-allow перед `INVALID`, исключение резолвленных IPv4 серверов VPN из TUN, WAN DHCP DNS через `/run/r28s-wan-dns`, `dns-remote` по TCP/53, `endpoints` для WireGuard, нормализация `xtls-rprx-vision-udp443`, `xudp`, `utls` для Reality по умолчанию, WS `?ed=`, сброс кэша `dnsmasq`);
   - исправлен **Zapret (`nfqws v72.13`)**: перенос `nftables` на POSTNAT (`srcnat + 1` / `dstnat - 1`) + `output_raw notrack`, инъекция `--hostlist` в каждый `--new`-профиль (кроме голоса Discord `50000-50100`), исключение IP VPN-серверов, расширенный список доменов видео YouTube (`yt3.ggpht.com`, `youtube-nocookie.com`, `jnn-pa.googleapis.com` и др.), `multisplit + seqovl` и пресет **`youtube-no-quic`**.
+- **Устранение скрытых ошибок HTTP 500 в Android / WebUI (v2.1.4):**
+  - явный `HOME=/root` для `adb` и запуск `adb start-server` с закрытием FD `3..9` (не удерживает пайпы Go под OpenRC);
+  - быстрый `status` через `cgroup v2 memory.current` + таймауты для `docker`/`adb`, `df_free_mb` с fallback для BusyBox, UTF-8-безопасный хвост логов и увеличенные таймауты WebUI (`25с` на `status`, `6 мин` на HTTP-ответ);
+  - реальный вывод ошибок и fallback-запуск в `launch-apk` (`monkey` → `resolve-activity` + `am start` → `monkey`), `install-microg` и `install-apk` (повтор без `-g`, BusyBox-безопасный diff пакетов без `comm`/`/dev/fd`), понятные сообщения при таймауте/пустом ответе вместо `[object Object]` и пустого `500`.
 - Бэкап и восстановление конфигов (`r28s-backup`, включая `/etc/amnezia`, правила и перезапуск сервисов).
 - Инструменты диагностики в WebUI: `ping`, `mtr`, `dig`, Wake-on-LAN, `conntrack`, а также 7 read-only проверок (`hw`, `services`, `netinfo`, `nft`, `sbcheck`, `modules`, `mem`).
 - Предустановленные консольные утилиты: `htop`, `iftop`, `iotop`, `iptraf-ng`, `tcpdump`, `iperf3`, `nmap`, `fping`, `whois`, `curl`, `wget`, `jq`, `tmux`, `mc`, `vim`, `nano`, `rsync`.
@@ -81,7 +85,7 @@
 
 ## Прошивка и первый вход
 
-1. Скачайте **`r28s-os-2.1.3-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
+1. Скачайте **`r28s-os-2.1.4-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
 2. Запишите образ на microSD (Raspberry Pi Imager, balenaEtcher, Rufus в режиме DD или `dd if=... of=/dev/sdX bs=4M status=progress conv=fsync`).
 3. Подключите кабели:
    - **LAN (`eth1`):** `192.168.10.1/24` (DHCP-сервер раздаёт `192.168.10.100–240`);

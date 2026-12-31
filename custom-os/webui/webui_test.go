@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -595,5 +598,30 @@ func TestWiFiConfigValidation(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for valid 5GHz WPA3 config, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCmdErrMsg(t *testing.T) {
+	if got := cmdErrMsg([]byte("  boom details  \n"), errors.New("exit status 1")); got != "boom details" {
+		t.Fatalf("expected trimmed output, got %q", got)
+	}
+	if got := cmdErrMsg(nil, context.DeadlineExceeded); !strings.Contains(got, "timeout") {
+		t.Fatalf("expected timeout message, got %q", got)
+	}
+	if got := cmdErrMsg([]byte("   "), errors.New("generic failure")); got != "generic failure" {
+		t.Fatalf("expected generic error fallback, got %q", got)
+	}
+
+	t.Setenv("HOME", "")
+	env := childEnvWithHome()
+	found := false
+	for _, kv := range env {
+		if kv == "HOME=/root" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected HOME=/root in childEnvWithHome(), got %v", env)
 	}
 }

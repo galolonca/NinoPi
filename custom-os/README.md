@@ -1,4 +1,4 @@
-# R28S-OS v2.1.3 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
+# R28S-OS v2.1.4 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
 
 Лёгкая собственная Linux-система на базе **Alpine Linux v3.23 (`aarch64`)**, облегчённого ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`**, единой веб-панели на **Go 1.25 (`r28s-webui`)**, нативного **Zapret (`nfqws v72.13`)** и песочницы **Android APK (`Redroid` + `microG`)**.
 
@@ -34,6 +34,7 @@
   - 10 языков интерфейса (`RU`, `EN`, `ZH`, `ES`, `DE`, `FR`, `PT`, `IT`, `TR`, `JA`);
   - единые анимированные прогресс-бары (v2.1.2) — верхний глобальный индикатор и встроенные панели прогресса/таймера/XHR-загрузки во всех разделах (VPN, Zapret, Wi-Fi, AdBlock, IPS/IP-блоклисты, диагностика, Docker, бэкапы, мастер настройки, Проводник, обои, Диспетчер задач);
   - исправления v2.1.3: BusyBox `mktemp`, маршрутизация/DNS/протоколы `sing-box 1.12` (`gvisor`, без само-маскарадинга `tun0`, WireGuard `endpoints`, Reality `utls` + `xudp`, WS `?ed=`), POSTNAT Zapret (`srcnat + 1` / `dstnat - 1`, `notrack`, `--hostlist` на каждый `--new`-профиль, пресет `youtube-no-quic`);
+  - исправления v2.1.4: устранение скрытых ошибок HTTP 500 в Android/WebUI (`HOME=/root` для `adb`, FD-безопасный `adb start-server`, быстрый `status` через `cgroup v2`, BusyBox `df_free_mb`, fallback-запуск приложений `monkey` → `am start`, повтор `adb install` без `-g`, диагностика ошибок `microG`/таймаутов);
   - бэкап/восстановление (`r28s-backup`, включая `/etc/amnezia` и перезапуск сервисов), диагностика в WebUI (`ping`, `mtr`, `dig`, Wake-on-LAN, `conntrack`, `hw`, `services`, `netinfo`, `nft`, `sbcheck`, `modules`, `mem`) и консольные утилиты (`htop`, `iftop`, `iptraf-ng`, `tcpdump`, `iperf3`, `nmap`, `tmux`, `mc`).
 
 > **Важно про `microG` и `signature spoofing`:** стоковый образ `redroid/redroid:11.0.0-latest` не всегда содержит патч `FAKE_PACKAGE_SIGNATURE`. Вкладка **APK / Android VPN** честно показывает статус `signature_spoofing` (`granted` / `supported_not_granted` / `missing_rom_patch`). Если какому-то APK нужен именно `signature spoofing`, в поле образа можно указать совместимый пользовательский образ Redroid с поддержкой Magisk/FakeGApps.
@@ -47,7 +48,7 @@
 6. `05-verify-image.sh` — 13 автоматических read-only проверок готового образа (включая целостность встроенного Redroid + `microG`).
 
 ## Первый вход после прошивки
-1. Запишите `r28s-os-2.1.3-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
+1. Запишите `r28s-os-2.1.4-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
 2. Вставьте карту в NanoPi R28S (LAN-порт — `eth1`, WAN-порт — `eth0`). При первом запуске `r28s-firstboot` автоматически расширит раздел rootfs на всю карту.
 3. Откройте в браузере: `http://192.168.10.1`
    - Логин: `admin`
