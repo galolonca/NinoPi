@@ -680,6 +680,19 @@ func (s *Server) handleAndroidAction(w http.ResponseWriter, r *http.Request) {
 			args = append(args, req.Image)
 		}
 		timeout = 5 * time.Minute
+	case "reinstall":
+		args = append(args, "reinstall")
+		if req.Image != "" {
+			if !isValidImageName(req.Image) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректное имя образа"})
+				return
+			}
+			args = append(args, req.Image)
+		}
+		timeout = 6 * time.Minute
+	case "adb-wake":
+		args = append(args, "adb-wake")
+		timeout = 45 * time.Second
 	case "stop", "reset":
 		args = append(args, req.Action)
 	case "install-microg":
@@ -718,8 +731,19 @@ func (s *Server) handleAndroidAPKUpload(w http.ResponseWriter, r *http.Request) 
 	_ = os.MkdirAll(tmpDir, 0700)
 	tmpFile, err := os.CreateTemp(tmpDir, "upload-*.apk")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+		// Recover if rootfs slipped read-only; fall back to RAM tmpfs so APK upload still works
+		_, _ = runCmd(5*time.Second, "mount", "-o", "remount,rw", "/")
+		_ = os.MkdirAll(tmpDir, 0700)
+		tmpFile, err = os.CreateTemp(tmpDir, "upload-*.apk")
+		if err != nil {
+			tmpDir = "/tmp/r28s-apks"
+			_ = os.MkdirAll(tmpDir, 0700)
+			tmpFile, err = os.CreateTemp(tmpDir, "upload-*.apk")
+			if err != nil {
+				writeCmdError(w, r, []byte("Не удалось сохранить APK (SD-карта в режиме только для чтения и нет места в /tmp): "+err.Error()), err)
+				return
+			}
+		}
 	}
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)

@@ -64,6 +64,67 @@ arch = (meta.get("architecture") or "").lower()
 if arch != "arm64":
     raise SystemExit(f"unexpected image architecture: {arch!r} (expected arm64)")
 ' || return 1
+    log "Verifying uncompressed layer diffIDs inside ${path} ..."
+    local vtar="${COS_WORK_DIR}/verify-diffid.tar"
+    rm -f "${vtar}"
+    if ! zstd -dc "${path}" > "${vtar}"; then
+        rm -f "${vtar}"
+        log "[WARN] Failed to decompress ${path} for diffID verification"
+        return 1
+    fi
+    if ! python3 - "${vtar}" <<'PYDIFF'
+import gzip, hashlib, json, sys, tarfile
+
+def find_member(tf, name):
+    cands = (name, "./" + name.lstrip("./"), name.lstrip("./"))
+    for c in cands:
+        try:
+            return tf.getmember(c)
+        except KeyError:
+            pass
+    return None
+
+def sha256_layer(fobj):
+    head = fobj.read(2)
+    fobj.seek(0)
+    src = gzip.GzipFile(fileobj=fobj) if head == b"\x1f\x8b" else fobj
+    h = hashlib.sha256()
+    while True:
+        buf = src.read(1024 * 1024)
+        if not buf:
+            break
+        h.update(buf)
+    return "sha256:" + h.hexdigest()
+
+with tarfile.open(sys.argv[1], mode="r:") as tf:
+    mm = find_member(tf, "manifest.json")
+    if mm is None:
+        raise SystemExit("manifest.json missing")
+    manifest = json.load(tf.extractfile(mm))
+    layers = manifest[0].get("Layers") or []
+    cfg_name = manifest[0].get("Config") or ""
+    cm = find_member(tf, cfg_name)
+    if cm is None:
+        raise SystemExit(f"config {cfg_name!r} missing")
+    cfg = json.load(tf.extractfile(cm))
+    diff_ids = ((cfg.get("rootfs") or {}).get("diff_ids")) or []
+    if not layers or len(layers) != len(diff_ids):
+        raise SystemExit(f"layer count mismatch: layers={len(layers)} diff_ids={len(diff_ids)}")
+    for idx, (layer_path, expected) in enumerate(zip(layers, diff_ids)):
+        lm = find_member(tf, layer_path)
+        if lm is None:
+            raise SystemExit(f"layer {idx} ({layer_path}) missing in archive")
+        got = sha256_layer(tf.extractfile(lm))
+        if got != expected:
+            raise SystemExit(f"invalid diffID for layer {idx}: expected {expected}, got {got}")
+    print(f"Verified {len(layers)} layer diffIDs OK")
+PYDIFF
+    then
+        rm -f "${vtar}"
+        log "[WARN] Layer diffID verification failed for ${path}"
+        return 1
+    fi
+    rm -f "${vtar}"
 }
 
 verify_apk_zip() {
@@ -94,7 +155,27 @@ else
         DOCKER=(sudo docker)
     fi
 
-    if [ "${#DOCKER[@]}" -gt 0 ]; then
+    fetched=0
+    if command -v skopeo >/dev/null 2>&1; then
+        log "Pulling ${ANDROID_IMAGE} (linux/arm64) via skopeo (canonical docker-archive) ..."
+        TMP_TAR="${COS_WORK_DIR}/redroid-tmp.tar"
+        rm -f "${TMP_TAR}"
+        if skopeo copy --retry-times 3 --override-os linux --override-arch arm64 \
+            "docker://docker.io/${ANDROID_IMAGE}" \
+            "docker-archive:${TMP_TAR}:${ANDROID_IMAGE}"; then
+            log "Compressing ${TMP_TAR} -> ${BUNDLE_FILE}.tmp ..."
+            zstd -T0 -6 -q "${TMP_TAR}" -o "${BUNDLE_FILE}.tmp"
+            rm -f "${TMP_TAR}"
+            TMP_TAR=""
+            fetched=1
+        else
+            log "[WARN] skopeo fetch failed; falling back to Docker pull/save..."
+            rm -f "${TMP_TAR}"
+            TMP_TAR=""
+        fi
+    fi
+
+    if [ "${fetched}" -eq 0 ] && [ "${#DOCKER[@]}" -gt 0 ]; then
         log "Pulling ${ANDROID_IMAGE} (linux/arm64) via Docker ..."
         pulled=0
         for attempt in 1 2 3; do
@@ -108,29 +189,33 @@ else
         [ "${pulled}" -eq 1 ] || die "Failed to pull ${ANDROID_IMAGE} via Docker"
         arch="$("${DOCKER[@]}" image inspect -f '{{.Architecture}}' "${ANDROID_IMAGE}" 2>/dev/null || true)"
         [ "${arch}" = "arm64" ] || die "Pulled image arch is '${arch}', expected 'arm64'"
-        log "Saving & compressing ${ANDROID_IMAGE} -> ${BUNDLE_FILE} ..."
+        log "Saving & compressing ${ANDROID_IMAGE} -> ${BUNDLE_FILE}.tmp ..."
         "${DOCKER[@]}" save "${ANDROID_IMAGE}" | zstd -T0 -6 -q -o "${BUNDLE_FILE}.tmp"
-        "${DOCKER[@]}" rmi "${ANDROID_IMAGE}" >/dev/null 2>&1 || true
-    elif command -v skopeo >/dev/null 2>&1; then
-        log "Pulling ${ANDROID_IMAGE} (linux/arm64) via skopeo ..."
-        TMP_TAR="${COS_WORK_DIR}/redroid-tmp.tar"
-        rm -f "${TMP_TAR}"
-        skopeo copy --retry-times 3 --override-os linux --override-arch arm64 \
-            "docker://docker.io/${ANDROID_IMAGE}" \
-            "docker-archive:${TMP_TAR}:${ANDROID_IMAGE}"
-        log "Compressing ${TMP_TAR} -> ${BUNDLE_FILE} ..."
-        zstd -T0 -6 -q "${TMP_TAR}" -o "${BUNDLE_FILE}.tmp"
-        rm -f "${TMP_TAR}"
-        TMP_TAR=""
-    else
-        die "Neither Docker daemon nor skopeo is available to fetch ${ANDROID_IMAGE}"
+        "${DOCKER[@]}" rmi -f "${ANDROID_IMAGE}" >/dev/null 2>&1 || true
+        fetched=1
     fi
 
+    [ "${fetched}" -eq 1 ] || die "Neither skopeo nor Docker daemon could fetch ${ANDROID_IMAGE}"
+
     verify_bundle_tar_zst "${BUNDLE_FILE}.tmp" "${ANDROID_IMAGE}" || die "Bundle verification failed for ${BUNDLE_FILE}.tmp"
+
+    if [ "${#DOCKER[@]}" -gt 0 ]; then
+        log "Running real docker load round-trip test on ${BUNDLE_FILE}.tmp ..."
+        "${DOCKER[@]}" rmi -f "${ANDROID_IMAGE}" >/dev/null 2>&1 || true
+        if ! zstd -dc "${BUNDLE_FILE}.tmp" | "${DOCKER[@]}" load; then
+            die "docker load round-trip test FAILED for ${BUNDLE_FILE}.tmp"
+        fi
+        if ! "${DOCKER[@]}" image inspect "${ANDROID_IMAGE}" >/dev/null 2>&1; then
+            die "docker load succeeded but ${ANDROID_IMAGE} is missing in docker image inspect"
+        fi
+        "${DOCKER[@]}" rmi -f "${ANDROID_IMAGE}" >/dev/null 2>&1 || true
+        log "docker load round-trip test PASSED!"
+    fi
     mv -f "${BUNDLE_FILE}.tmp" "${BUNDLE_FILE}"
 fi
 
 printf '%s\n' "${ANDROID_IMAGE}" > "${REF_FILE}"
+(cd "${OUT_DIR_AND}" && sha256sum "$(basename "${BUNDLE_FILE}")" > "$(basename "${BUNDLE_FILE}").sha256")
 
 # Fetch offline microG APKs (GmsCore + FakeStore Companion)
 GMS_APK="${MICROG_OUT}/com.google.android.gms.apk"

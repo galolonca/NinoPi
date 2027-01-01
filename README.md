@@ -1,4 +1,4 @@
-# R28S-OS v2.1.5 — кастомная роутерная ОС для NanoPi R28S
+# R28S-OS v2.1.6 — кастомная роутерная ОС для NanoPi R28S
 
 Облегчённая автономная роутерная операционная система для **FriendlyElec NanoPi R28S (Rockchip RK3528A, 1 ГБ ОЗУ)** на базе **Alpine Linux v3.23 (`aarch64`)**, оптимизированного ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`** и единой веб-панели на **Go 1.25** (`r28s-webui`).
 
@@ -82,6 +82,12 @@
   - в `r28s-sysinfo` заменён `df -Pk /` на BusyBox-безопасный `df -k /`, санитизация всех чисел и `basename`, безопасная сборка `leases` через `jq -cn`, мгновенные проверки `/run/openrc/started/*` + `pgrep`;
   - в `r28s-androidctl status` 5 отдельных `adb shell` заменены одним запросом (<8с в худшем случае), `docker info`+`inspect` объединены, предзагрузка образа отложена (`sleep 15`) и запускается с `ionice -c 3 nice -n 19`;
   - гарантирован `PATH` (`/usr/local/sbin:...`) и `HOME=/root` в `r28s-webui` и `childEnvWithHome()`, логирование `[500]` в `/var/log/r28s/webui.err` и постоянный баннер ошибки загрузки в UI.
+- **Android: исправление `diffID`, `read-only` ФС, авто-пробуждение ADB и детальный прогресс (v2.1.6):**
+  - `02b-fetch-android-bundle.sh`: сборка через `skopeo` (`docker-archive`), полная проверка `diffID` каждого слоя, реальный round-trip тест `docker load` и генерация `.sha256` (проверяется в Check 13 и на роутере);
+  - защита от `read-only file system`: `commit=15` в `/etc/fstab`, `timeout 300 resize2fs` + `sync` в `r28s-firstboot`, авто-`remount,rw /` и fallback загрузки APK в `/tmp/r28s-apks` (`tmpfs`), индикатор `rootfs_ro` в панели;
+  - детальный живой прогресс распаковки образа (`МБ / всего МБ`, скорость `МБ/с`, ETA, этапы `verify` / `import` / `commit`), авто-очистка кэша + повтор и WAN fallback при сбое `docker load`;
+  - авто-пробуждение `ADB` (`adb_wake`: reconnect → рестарт `adbd` → рестарт `adb server`), отключение Doze/sleep и `oom_score_adj=-500`, периодический keepalive каждые 15 с в `r28s-vpn-watch-loop`;
+  - UI: кнопка **«Установить/переустановить систему»** (образ + контейнер + `microG`), кнопки **«Разбудить ADB»** / **«Установить microG»** в расширенных настройках, карточка переименована в **«Установка APK»**, дублирующий прогресс-бар удалён.
 - Бэкап и восстановление конфигов (`r28s-backup`, включая `/etc/amnezia`, правила и перезапуск сервисов).
 - Инструменты диагностики в WebUI: `ping`, `mtr`, `dig`, Wake-on-LAN, `conntrack`, а также 7 read-only проверок (`hw`, `services`, `netinfo`, `nft`, `sbcheck`, `modules`, `mem`).
 - Предустановленные консольные утилиты: `htop`, `iftop`, `iotop`, `iptraf-ng`, `tcpdump`, `iperf3`, `nmap`, `fping`, `whois`, `curl`, `wget`, `jq`, `tmux`, `mc`, `vim`, `nano`, `rsync`.
@@ -90,7 +96,7 @@
 
 ## Прошивка и первый вход
 
-1. Скачайте **`r28s-os-2.1.5-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
+1. Скачайте **`r28s-os-2.1.6-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
 2. Запишите образ на microSD (Raspberry Pi Imager, balenaEtcher, Rufus в режиме DD или `dd if=... of=/dev/sdX bs=4M status=progress conv=fsync`).
 3. Подключите кабели:
    - **LAN (`eth1`):** `192.168.10.1/24` (DHCP-сервер раздаёт `192.168.10.100–240`);

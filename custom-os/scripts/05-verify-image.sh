@@ -230,6 +230,9 @@ else
             MANIFEST="$(tar --zstd -xOf "${BUNDLE_PATH}" manifest.json 2>/dev/null || true)"
             [[ "${MANIFEST}" == *"redroid/redroid:11.0.0-latest"* ]] || AND_ERR="${AND_ERR} missing-redroid-manifest"
         fi
+        if [ -s "${BUNDLE_PATH}.sha256" ]; then
+            (cd "${MNT}/var/lib/r28s/images" && sha256sum -c redroid-11.0.0.tar.zst.sha256 >/dev/null 2>&1) || AND_ERR="${AND_ERR} bad-bundle-sha256"
+        fi
     else
         AND_ERR="${AND_ERR} missing-redroid-bundle"
     fi

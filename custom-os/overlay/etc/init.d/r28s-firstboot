@@ -10,6 +10,9 @@ depend() {
 
 start() {
     local marker="/var/lib/r28s/.firstboot_done"
+    if awk '$2=="/" && $4 ~ /(^|,)ro(,|$)/ {found=1} END {exit !found}' /proc/mounts 2>/dev/null; then
+        mount -o remount,rw / 2>/dev/null || true
+    fi
     mkdir -p /etc/r28s /var/lib/r28s/microg /var/lib/r28s/apks /var/lib/r28s/backups /var/lib/r28s/android-data /etc/dnsmasq.d /etc/nftables.d /etc/wireguard /etc/sing-box /etc/openvpn /var/log/r28s
 
     if [ ! -f /etc/r28s/config.json ] && [ -f /etc/r28s/config.default.json ]; then
@@ -41,11 +44,14 @@ start() {
                 disk="${root_src%2}"
             fi
             if [ -b "${disk}" ] && command -v sfdisk >/dev/null 2>&1 && command -v resize2fs >/dev/null 2>&1; then
+                command -v udevadm >/dev/null 2>&1 && udevadm settle 2>/dev/null || sleep 1
                 timeout 15 sfdisk --no-reread --force -N "${partnum}" "${disk}" <<'SFEOF' >/var/log/r28s/firstboot-resize.log 2>&1 || true
 , +
 SFEOF
                 command -v partx >/dev/null 2>&1 && timeout 10 partx -u "${disk}" >>/var/log/r28s/firstboot-resize.log 2>&1 || true
-                timeout 60 resize2fs "${root_src}" >>/var/log/r28s/firstboot-resize.log 2>&1 || true
+                sleep 1
+                timeout 300 resize2fs "${root_src}" >>/var/log/r28s/firstboot-resize.log 2>&1 || true
+                sync
             fi
             ;;
     esac

@@ -284,6 +284,9 @@ if [ "${BUNDLE_ANDROID}" = "1" ]; then
     log "Embedding offline Android image & microG APKs into rootfs ..."
     mkdir -p "${MNT}/var/lib/r28s/images" "${MNT}/var/lib/r28s/microg"
     cp -f "${ANDROID_BUNDLE}" "${MNT}/var/lib/r28s/images/redroid-11.0.0.tar.zst"
+    if [ -s "${ANDROID_BUNDLE}.sha256" ]; then
+        cp -f "${ANDROID_BUNDLE}.sha256" "${MNT}/var/lib/r28s/images/redroid-11.0.0.tar.zst.sha256"
+    fi
     if [ -s "${ANDROID_ART}/image-ref.txt" ]; then
         cp -f "${ANDROID_ART}/image-ref.txt" "${MNT}/var/lib/r28s/images/image-ref.txt"
     else
@@ -401,7 +404,7 @@ EOF
 
 # Core system config files
 cat > "${MNT}/etc/fstab" <<EOF
-LABEL=R28SROOT  /      ext4  defaults,noatime,errors=remount-ro  0  1
+LABEL=R28SROOT  /      ext4  defaults,noatime,commit=15,errors=remount-ro  0  1
 LABEL=R28SBOOT  /boot  vfat  defaults,utf8                       0  2
 tmpfs           /tmp   tmpfs defaults,nosuid,nodev,size=192m     0  0
 EOF

@@ -1,6 +1,12 @@
 #!/bin/sh
 # Background loop invoked by OpenRC r28s-vpn-watch service
+tick=0
 while true; do
     /usr/local/sbin/r28s-androidctl route-sync --quiet >/dev/null 2>&1 || true
+    tick=$((tick + 1))
+    if [ "${tick}" -ge 3 ]; then
+        tick=0
+        /usr/local/sbin/r28s-androidctl adb-keepalive >/dev/null 2>&1 || true
+    fi
     sleep 5
 done

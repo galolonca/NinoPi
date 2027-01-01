@@ -1,4 +1,4 @@
-# R28S-OS v2.1.5 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
+# R28S-OS v2.1.6 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
 
 Лёгкая собственная Linux-система на базе **Alpine Linux v3.23 (`aarch64`)**, облегчённого ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`**, единой веб-панели на **Go 1.25 (`r28s-webui`)**, нативного **Zapret (`nfqws v72.13`)** и песочницы **Android APK (`Redroid` + `microG`)**.
 
@@ -36,6 +36,7 @@
   - исправления v2.1.3: BusyBox `mktemp`, маршрутизация/DNS/протоколы `sing-box 1.12` (`gvisor`, без само-маскарадинга `tun0`, WireGuard `endpoints`, Reality `utls` + `xudp`, WS `?ed=`), POSTNAT Zapret (`srcnat + 1` / `dstnat - 1`, `notrack`, `--hostlist` на каждый `--new`-профиль, пресет `youtube-no-quic`);
   - исправления v2.1.4: устранение скрытых ошибок HTTP 500 в Android/WebUI (`HOME=/root` для `adb`, FD-безопасный `adb start-server`, быстрый `status` через `cgroup v2`, BusyBox `df_free_mb`, fallback-запуск приложений `monkey` → `am start`, повтор `adb install` без `-g`, диагностика ошибок `microG`/таймаутов);
   - исправления v2.1.5: удалён блокирующий `docker system df` из статуса Docker, hardened `r28s-sysinfo` (BusyBox `df -k`, `jq`-leases, без `rc-service` форков), один объединённый `adb shell` в `r28s-androidctl status`, `nice`/`ionice` + `sleep 15` для офлайн-предзагрузки, гарантированный `PATH` и логирование `[500]` в `webui.err`;
+  - исправления v2.1.6: исправление `invalid diffID` (`skopeo` + проверка слоёв + round-trip `docker load` + `.sha256`), защита от `read-only` ФС (`timeout 300 resize2fs`, `commit=15`, fallback APK в `/tmp`), детальный прогресс распаковки (МБ, скорость, ETA), авто-пробуждение ADB (`adb_wake` + keepalive 15 с), кнопка «Установить/переустановить систему», убран дублирующий прогресс-бар и переименовано в «Установка APK»;
   - бэкап/восстановление (`r28s-backup`, включая `/etc/amnezia` и перезапуск сервисов), диагностика в WebUI (`ping`, `mtr`, `dig`, Wake-on-LAN, `conntrack`, `hw`, `services`, `netinfo`, `nft`, `sbcheck`, `modules`, `mem`) и консольные утилиты (`htop`, `iftop`, `iptraf-ng`, `tcpdump`, `iperf3`, `nmap`, `tmux`, `mc`).
 
 > **Важно про `microG` и `signature spoofing`:** стоковый образ `redroid/redroid:11.0.0-latest` не всегда содержит патч `FAKE_PACKAGE_SIGNATURE`. Вкладка **APK / Android VPN** честно показывает статус `signature_spoofing` (`granted` / `supported_not_granted` / `missing_rom_patch`). Если какому-то APK нужен именно `signature spoofing`, в поле образа можно указать совместимый пользовательский образ Redroid с поддержкой Magisk/FakeGApps.
@@ -49,7 +50,7 @@
 6. `05-verify-image.sh` — 13 автоматических read-only проверок готового образа (включая целостность встроенного Redroid + `microG`).
 
 ## Первый вход после прошивки
-1. Запишите `r28s-os-2.1.5-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
+1. Запишите `r28s-os-2.1.6-nanopi-r28s-aarch64.img.xz` на microSD через **Rufus** / **balenaEtcher** / **Raspberry Pi Imager**.
 2. Вставьте карту в NanoPi R28S (LAN-порт — `eth1`, WAN-порт — `eth0`). При первом запуске `r28s-firstboot` автоматически расширит раздел rootfs на всю карту.
 3. Откройте в браузере: `http://192.168.10.1`
    - Логин: `admin`

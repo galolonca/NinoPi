@@ -13,8 +13,6 @@ let androidLiveInFlight = false;
 let androidBannerHideTimer = null;
 let androidLastOpState = null;
 let apkInstallCtx = null;
-let apkLastProgState = null;
-let apkHideTimer = null;
 let dragStart = null;
 let selectedBoardPort = "wan";
 
@@ -865,6 +863,7 @@ function renderAndroidOpPanel(opts) {
   const metaEl = $("and-op-meta");
   const bar = $("and-op-bar");
   const fill = $("and-op-fill");
+  const detailEl = $("and-op-detail");
   const steps = $("and-op-steps");
 
   if (spin) spin.classList.toggle("hidden", mode !== "active");
@@ -894,6 +893,11 @@ function renderAndroidOpPanel(opts) {
       fill.style.width = p + "%";
     }
   }
+  if (detailEl) {
+    const det = opts.detail ? String(opts.detail).trim() : "";
+    detailEl.textContent = det;
+    detailEl.classList.toggle("hidden", !det);
+  }
   const showSteps = !!opts.showSteps && (mode === "active" || mode === "ok" || mode === "err");
   if (steps) {
     steps.classList.toggle("hidden", !showSteps);
@@ -904,59 +908,13 @@ function renderAndroidOpPanel(opts) {
   }
 }
 
-function renderApkProgressPanel(opts) {
-  const box = $("apk-progress-box");
-  if (!box) return;
-  if (apkHideTimer) { clearTimeout(apkHideTimer); apkHideTimer = null; }
-  if (!opts || opts.mode === "hidden") {
-    apkLastProgState = null;
-    box.className = "op-panel hidden";
-    return;
-  }
-  apkLastProgState = Object.assign({}, opts);
-  const mode = opts.mode || "active";
-  box.className = `op-panel is-${mode}`;
-  const spin = $("apk-prog-spin");
-  const icon = $("apk-prog-icon");
-  const textEl = $("apk-prog-text");
-  const metaEl = $("apk-prog-meta");
-  const bar = $("apk-prog-bar");
-  const fill = $("apk-prog-fill");
-  const steps = $("apk-prog-steps");
-
-  if (spin) spin.classList.toggle("hidden", mode !== "active");
-  if (icon) {
-    const ic = mode === "ok" ? "✅" : (mode === "err" ? "❌" : (mode === "warn" ? "⚠️" : ""));
-    icon.textContent = ic;
-    icon.classList.toggle("hidden", !ic);
-  }
-  if (textEl) textEl.textContent = opts.text || "";
-  if (metaEl) {
-    const startMs = mode === "active" && apkInstallCtx ? apkInstallCtx.startMs : 0;
-    metaEl.textContent = buildOpMetaText(opts.pct, !!opts.indeterminate, startMs, opts.metaExtra || "");
-  }
-  if (bar && fill) {
-    bar.classList.toggle("hidden", mode === "warn");
-    if (opts.indeterminate && mode === "active") {
-      fill.classList.add("indeterminate");
-      fill.style.width = "";
-    } else {
-      fill.classList.remove("indeterminate");
-      const p = Math.max(0, Math.min(100, Number(opts.pct || 0)));
-      fill.style.width = p + "%";
-    }
-  }
-  if (steps) {
-    const stMode = mode === "ok" ? "done" : (mode === "err" ? "err" : "active");
-    setStepPills("apk-prog-steps", typeof opts.stepIdx === "number" ? opts.stepIdx : 0, stMode);
-  }
-}
-
 function setAndroidButtonsBusy(busy, activeAction) {
   const ids = [
     ["btn-and-start", "start"],
     ["btn-and-stop", "stop"],
     ["btn-and-restart", "restart"],
+    ["btn-and-reinstall", "reinstall"],
+    ["btn-and-adb-wake", "adb-wake"],
     ["btn-and-microg", "install-microg"],
     ["btn-and-reset", "reset"],
   ];
@@ -977,33 +935,19 @@ function startAndroidElapsedTicker() {
   if (androidElapsedTimer) return;
   androidElapsedTimer = setInterval(() => {
     const hasAndActive = androidLastOpState && androidLastOpState.mode === "active";
-    const hasApkActive = apkLastProgState && apkLastProgState.mode === "active";
-    if (!hasAndActive && !hasApkActive) {
+    if (!hasAndActive) {
       clearInterval(androidElapsedTimer);
       androidElapsedTimer = null;
       return;
     }
-    if (hasAndActive) {
-      const metaEl = $("and-op-meta");
-      if (metaEl) {
-        metaEl.textContent = buildOpMetaText(
-          androidLastOpState.pct,
-          !!androidLastOpState.indeterminate,
-          androidOpStartMs,
-          androidLastOpState.metaExtra || ""
-        );
-      }
-    }
-    if (hasApkActive) {
-      const metaEl = $("apk-prog-meta");
-      if (metaEl) {
-        metaEl.textContent = buildOpMetaText(
-          apkLastProgState.pct,
-          !!apkLastProgState.indeterminate,
-          apkInstallCtx ? apkInstallCtx.startMs : 0,
-          apkLastProgState.metaExtra || ""
-        );
-      }
+    const metaEl = $("and-op-meta");
+    if (metaEl) {
+      metaEl.textContent = buildOpMetaText(
+        androidLastOpState.pct,
+        !!androidLastOpState.indeterminate,
+        androidOpStartMs,
+        androidLastOpState.metaExtra || ""
+      );
     }
   }, 1000);
 }
@@ -1033,7 +977,7 @@ function stopAndroidLivePolling() {
 
 function resolveAndroidStep(op, stage) {
   if (stage === "docker") return 0;
-  if (op === "loading" || op === "pulling" || stage === "import" || stage === "import_done") return 1;
+  if (op === "loading" || op === "pulling" || stage === "verify" || stage === "import" || stage === "commit" || stage === "import_done") return 1;
   if (op === "starting" || stage === "container" || stage === "boot" || stage === "boot_finish" || stage === "debloat") return 2;
   if (op === "installing" || op === "launching" || stage === "adb_install" || stage === "finalize" || stage === "microg_dl" || stage === "microg_gms" || stage === "microg_vending" || stage === "microg_perms" || stage === "launch") return 3;
   return 0;
@@ -1097,6 +1041,7 @@ function renderAndroid(st) {
       text: msg,
       pct: opPct,
       indeterminate: opPct <= 0,
+      detail: st.op_detail || "",
       stepIdx: resolveAndroidStep(st.operation, opStage),
       showBar: true,
       showSteps: true,
@@ -1106,33 +1051,12 @@ function renderAndroid(st) {
     if (!androidLiveTimer) {
       androidPollTimer = setTimeout(loadAndroid, 2000);
     }
-    // Mirror live backend progress into the APK installation panel when uploading/installing
-    if (apkInstallCtx && apkInstallCtx.phase === "backend") {
-      if (st.operation === "installing") {
-        const mapped = Math.max(76, Math.min(96, opPct || 82));
-        renderApkProgressPanel({
-          mode: "active",
-          text: msg,
-          pct: mapped,
-          indeterminate: false,
-          stepIdx: 2,
-        });
-      } else {
-        const mapped = 25 + Math.round((opPct / 100) * 50);
-        renderApkProgressPanel({
-          mode: "active",
-          text: msg,
-          pct: mapped,
-          indeterminate: opPct <= 0,
-          stepIdx: 1,
-        });
-      }
-    }
   } else if (st.operation === "error" && st.op_message) {
     androidOpStartMs = 0;
     renderAndroidOpPanel({
       mode: "err",
       text: st.op_message,
+      detail: st.op_detail || "",
       pct: 100,
       stepIdx: resolveAndroidStep(st.operation, opStage),
       showBar: false,
@@ -1141,7 +1065,14 @@ function renderAndroid(st) {
     if (logWrap) logWrap.open = true;
   } else if (!androidActionBusy) {
     androidOpStartMs = 0;
-    if (!st.image_cached && !st.image_bundled && st.wan_online === false) {
+    if (st.rootfs_ro === true) {
+      renderAndroidOpPanel({
+        mode: "err",
+        text: "Файловая система карты памяти в режиме только для чтения (read-only). Перезагрузите плату или проверьте SD-карту.",
+        showBar: false,
+        showSteps: false,
+      });
+    } else if (!st.image_cached && !st.image_bundled && st.wan_online === false) {
       renderAndroidOpPanel({
         mode: "warn",
         text: "Нет интернета на WAN — подключите кабель интернета в порт WAN, чтобы скачать пользовательский образ Android, или верните встроенный образ redroid/redroid:11.0.0-latest.",
@@ -1295,18 +1226,20 @@ function uploadAPK(file) {
     btn.textContent = "⏳ Установка...";
   }
   if (inp) inp.disabled = true;
-  if (apkHideTimer) { clearTimeout(apkHideTimer); apkHideTimer = null; }
 
   apkInstallCtx = { fileName: file.name, phase: "upload", uploadPct: 0, startMs: Date.now() };
   androidActionBusy = true;
   androidOpStartMs = apkInstallCtx.startMs;
 
-  renderApkProgressPanel({
+  renderAndroidOpPanel({
     mode: "active",
     text: `Передача ${file.name} на роутер...`,
     pct: 0,
     indeterminate: true,
+    detail: `Размер файла: ${fmtBytes(file.size)}`,
     stepIdx: 0,
+    showBar: true,
+    showSteps: true,
   });
   startAndroidElapsedTicker();
 
@@ -1323,12 +1256,15 @@ function uploadAPK(file) {
       const upPct = Math.round((e.loaded / e.total) * 100);
       apkInstallCtx.uploadPct = upPct;
       const barPct = Math.max(1, Math.round(upPct * 0.25));
-      renderApkProgressPanel({
+      renderAndroidOpPanel({
         mode: "active",
-        text: `Передача ${file.name} на роутер: ${fmtBytes(e.loaded)} / ${fmtBytes(e.total)} (${upPct}%)`,
+        text: `Передача ${file.name} на роутер (${upPct}%)`,
         pct: barPct,
         indeterminate: false,
+        detail: `${fmtBytes(e.loaded)} / ${fmtBytes(e.total)}`,
         stepIdx: 0,
+        showBar: true,
+        showSteps: true,
       });
     }
   };
@@ -1336,12 +1272,15 @@ function uploadAPK(file) {
   xhr.upload.onload = () => {
     if (!apkInstallCtx) return;
     apkInstallCtx.phase = "backend";
-    renderApkProgressPanel({
+    renderAndroidOpPanel({
       mode: "active",
       text: "Файл передан на роутер. Проверка/запуск Android и установка APK...",
       pct: 28,
       indeterminate: false,
-      stepIdx: 1,
+      detail: file.name,
+      stepIdx: 2,
+      showBar: true,
+      showSteps: true,
     });
     startAndroidLivePolling();
   };
@@ -1355,25 +1294,27 @@ function uploadAPK(file) {
     if (inp) inp.disabled = false;
     if (ok) {
       const label = installedPkg || file.name;
-      renderApkProgressPanel({
+      renderAndroidOpPanel({
         mode: "ok",
         text: `Приложение установлено: ${label}`,
         pct: 100,
         stepIdx: 3,
+        showBar: true,
+        showSteps: true,
       });
       if (inp) inp.value = "";
       updateApkFileHint(null);
       toast("Установлено: " + label);
-      apkHideTimer = setTimeout(() => {
-        apkHideTimer = null;
-        renderApkProgressPanel({ mode: "hidden" });
-      }, 10000);
+      androidBannerHideTimer = setTimeout(() => {
+        androidBannerHideTimer = null;
+        renderAndroidOpPanel({ mode: "hidden" });
+      }, 8000);
     } else {
-      renderApkProgressPanel({
+      renderAndroidOpPanel({
         mode: "err",
         text: `Ошибка установки: ${errMsg || "неизвестная ошибка"}`,
-        pct: 100,
-        stepIdx: 2,
+        showBar: false,
+        showSteps: false,
       });
       if ($("and-log-wrap")) $("and-log-wrap").open = true;
       toast(errMsg || "Ошибка установки APK", true);
@@ -3021,6 +2962,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     start: "Запуск Android и проверка Docker...",
     stop: "Остановка контейнера Android...",
     restart: "Перезапуск контейнера Android...",
+    reinstall: "Подготовка к переустановке системы Android...",
+    "adb-wake": "Пробуждение и переподключение ADB...",
     "install-microg": "Подготовка Android и установка microG...",
     reset: "Сброс данных Android (/data)...",
   };
@@ -3043,7 +2986,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     else startAndroidElapsedTicker();
 
     const body = { action };
-    if (action === "start" || action === "restart") {
+    if (action === "start" || action === "restart" || action === "reinstall") {
       const imgVal = $("and-image") ? $("and-image").value.trim() : "";
       if (imgVal) body.image = imgVal;
     }
@@ -3064,6 +3007,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           mode: "ok",
           text: action === "stop" ? "Контейнер Android остановлен" :
                 action === "reset" ? "Данные Android (/data) сброшены" :
+                action === "adb-wake" ? "ADB успешно переподключён" :
                 action === "install-microg" ? "microG установлен" :
                 "Android готов к работе (ADB подключён)",
           pct: 100,
@@ -3098,7 +3042,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-and-start").onclick = andAct("start");
   $("btn-and-stop").onclick = andAct("stop");
   $("btn-and-restart").onclick = andAct("restart");
-  $("btn-and-microg").onclick = andAct("install-microg");
+  if ($("btn-and-reinstall")) $("btn-and-reinstall").onclick = andAct("reinstall", "Установить/переустановить систему Android (переустановит образ, контейнер и microG)?");
+  if ($("btn-and-adb-wake")) $("btn-and-adb-wake").onclick = andAct("adb-wake");
+  if ($("btn-and-microg")) $("btn-and-microg").onclick = andAct("install-microg");
   $("btn-and-reset").onclick = andAct("reset", "Удалить все данные Android (/data) и установленные APK?");
   $("btn-route-apply").onclick = async () => {
     const btn = $("btn-route-apply");
