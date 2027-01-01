@@ -736,10 +736,18 @@ func fetchSubscriptionNodes(rawURL string) ([]VPNProfile, error) {
 	}
 	// Check HTTP/HTTPS subscription URLs FIRST before parseVPNURI (which treats http/https as a proxy)
 	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
-		if u, err := net.SplitHostPort(strings.TrimPrefix(strings.TrimPrefix(rawURL, "https://"), "http://")); err == nil && isBlockedSubscriptionHost(u) {
-			return nil, errors.New("subscription URL host is not allowed")
+		client := &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("too many redirects")
+				}
+				if isBlockedSubscriptionHost(req.URL.Hostname()) {
+					return errors.New("subscription redirect host is not allowed")
+				}
+				return nil
+			},
 		}
-		client := &http.Client{Timeout: 15 * time.Second}
 		req, err := http.NewRequest("GET", rawURL, nil)
 		if err != nil {
 			return nil, err
