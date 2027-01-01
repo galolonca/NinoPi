@@ -7,16 +7,20 @@ mkdir -p /var/log/r28s /var/lib/docker /run/containerd
 
 FALLBACK_PID="/run/r28s-dockerd.pid"
 MANUAL_STOP_FILE="/run/r28s-docker.manual-stop"
-ENSURE_LOCK_DIR="/run/r28s-docker-ensure.lock"
+ENSURE_LOCK_FILE="/run/r28s-docker-ensure.lock"
 
 write_default_daemon_json() {
     mkdir -p /etc/docker
-    cat > /etc/docker/daemon.json <<'EOF'
+    local no_drop=""
+    if ! command -v dockerd >/dev/null 2>&1 || dockerd --help 2>&1 | grep -q 'ip-forward-no-drop'; then
+        no_drop=$'  "ip-forward-no-drop": true,\n'
+    fi
+    cat > /etc/docker/daemon.json <<EOF
 {
   "storage-driver": "overlay2",
   "firewall-backend": "iptables",
   "iptables": true,
-  "ip6tables": false,
+${no_drop}  "ip6tables": false,
   "ipv6": false,
   "log-driver": "json-file",
   "log-opts": {
@@ -30,8 +34,14 @@ write_default_daemon_json() {
 EOF
 }
 
+ensure_iptables_forward_accept() {
+    command -v iptables >/dev/null 2>&1 && iptables -P FORWARD ACCEPT 2>/dev/null || true
+    command -v iptables-legacy >/dev/null 2>&1 && iptables-legacy -P FORWARD ACCEPT 2>/dev/null || true
+}
+
 heal_stale_state() {
-    if docker info >/dev/null 2>&1; then
+    if timeout 5 docker info >/dev/null 2>&1; then
+        ensure_iptables_forward_accept
         return 0
     fi
     if [ ! -s /etc/docker/daemon.json ] || ! jq empty /etc/docker/daemon.json >/dev/null 2>&1; then
@@ -80,7 +90,7 @@ ensure_runtime() {
     chmod 0666 /dev/binderfs/*binder 2>/dev/null || true
 
     sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
-    sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.all.src_valid_mark=1 >/dev/null 2>&1 || true
 }
@@ -221,7 +231,8 @@ wait_socket() {
 wait_docker_ready() {
     local i
     for i in $(seq 1 25); do
-        if docker info >/dev/null 2>&1; then
+        if timeout 5 docker info >/dev/null 2>&1; then
+            ensure_iptables_forward_accept
             return 0
         fi
         sleep 1
@@ -246,7 +257,9 @@ start_containerd() {
     fi
     {
         echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting containerd..."
-        if rc-service containerd status 2>&1 | grep -qiE 'crashed|stopped'; then
+        local cst
+        cst="$(rc-service containerd status 2>&1 || true)"
+        if printf '%s\n' "${cst}" | grep -qiE 'crashed|stopped'; then
             rc-service containerd zap || true
         fi
         rc-service containerd start || true
@@ -289,10 +302,12 @@ cmd_start() {
     ensure_runtime
     start_containerd
 
-    if ! docker info >/dev/null 2>&1; then
+    if ! timeout 5 docker info >/dev/null 2>&1; then
         {
             echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Starting docker service via OpenRC..."
-            if rc-service docker status 2>&1 | grep -qiE 'crashed|stopped'; then
+            local dst
+            dst="$(rc-service docker status 2>&1 || true)"
+            if printf '%s\n' "${dst}" | grep -qiE 'crashed|stopped'; then
                 rc-service docker zap || true
             fi
             rc-service docker start || true
@@ -312,50 +327,29 @@ cmd_start() {
             fi
         fi
     fi
+    ensure_iptables_forward_accept
     cmd_status
 }
 
 cmd_ensure() {
     local quiet=0
     [ "${1:-}" = "--quiet" ] && quiet=1
-    if docker info >/dev/null 2>&1; then
+    if timeout 5 docker info >/dev/null 2>&1; then
         rm -f "${MANUAL_STOP_FILE}"
+        ensure_iptables_forward_accept
         [ "${quiet}" -eq 1 ] || cmd_status
         return 0
     fi
 
-    local waited=0
-    while ! mkdir "${ENSURE_LOCK_DIR}" 2>/dev/null; do
-        local lpid=""
-        [ -r "${ENSURE_LOCK_DIR}/pid" ] && lpid="$(cat "${ENSURE_LOCK_DIR}/pid" 2>/dev/null || true)"
-        case "${lpid}" in
-            ''|*[!0-9]*)
-                rm -rf "${ENSURE_LOCK_DIR}" 2>/dev/null || true
-                continue
-                ;;
-            *)
-                if ! kill -0 "${lpid}" 2>/dev/null; then
-                    rm -rf "${ENSURE_LOCK_DIR}" 2>/dev/null || true
-                    continue
-                fi
-                ;;
-        esac
-        if docker info >/dev/null 2>&1; then
-            [ "${quiet}" -eq 1 ] || cmd_status
-            return 0
-        fi
-        waited=$((waited + 1))
-        if [ "${waited}" -ge 45 ]; then
-            echo "Тайм-аут ожидания запуска Docker" >&2
-            return 1
-        fi
-        sleep 1
-    done
-    echo "$$" > "${ENSURE_LOCK_DIR}/pid"
-    trap 'rm -rf "${ENSURE_LOCK_DIR}"' RETURN EXIT
+    exec 9>"${ENSURE_LOCK_FILE}"
+    if ! flock -w 45 9; then
+        echo "Тайм-аут ожидания запуска Docker" >&2
+        return 1
+    fi
 
-    if docker info >/dev/null 2>&1; then
+    if timeout 5 docker info >/dev/null 2>&1; then
         rm -f "${MANUAL_STOP_FILE}"
+        ensure_iptables_forward_accept
         [ "${quiet}" -eq 1 ] || cmd_status
         return 0
     fi
@@ -376,6 +370,13 @@ cmd_stop() {
     if [ -f "${FALLBACK_PID}" ]; then
         start-stop-daemon --stop --pidfile "${FALLBACK_PID}" --retry=TERM/10/KILL/5 >/dev/null 2>&1 || true
         rm -f "${FALLBACK_PID}"
+    fi
+    if [ -f /run/r28s-containerd.pid ]; then
+        start-stop-daemon --stop --pidfile /run/r28s-containerd.pid --retry=TERM/10/KILL/5 >/dev/null 2>&1 || true
+        rm -f /run/r28s-containerd.pid
+    fi
+    if pgrep -x dockerd >/dev/null 2>&1; then
+        pkill -TERM -x dockerd 2>/dev/null || true
     fi
     cmd_status
 }
@@ -401,8 +402,8 @@ cmd_autostart() {
 }
 
 cmd_prune() {
-    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-        docker system prune -f >/dev/null 2>&1 || true
+    if command -v docker >/dev/null 2>&1 && timeout 5 docker info >/dev/null 2>&1; then
+        timeout 60 docker system prune -f >/dev/null 2>&1 || true
     fi
     cmd_status
 }

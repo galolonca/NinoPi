@@ -17,7 +17,7 @@ mkdir -p /etc/wireguard /etc/sing-box /etc/openvpn /etc/dnsmasq.d "${RULES_DIR}"
 
 ensure_vpn_sysctl() {
     sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
-    sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.all.src_valid_mark=1 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.default.src_valid_mark=1 >/dev/null 2>&1 || true
@@ -141,10 +141,11 @@ cmd_adfilter_apply() {
     fi
 
     if [ "${en}" = "true" ] && [ "${apply_dns}" = "true" ]; then
-        local allow_file
+        local allow_file prev_bak=""
         allow_file="$(mktemp /tmp/r28s-adallow.XXXXXX)"
+        trap 'rm -f "${allow_file}" ${prev_bak:+"${prev_bak}"}' RETURN
         if [ -f "${STORE}" ]; then
-            jq -r '.ad_filter.custom_allow[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//; s/^\.//; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' > "${allow_file}" || true
+            jq -r '.ad_filter.custom_allow[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//; s/^\.//; s/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]' | grep -v '^$' > "${allow_file}" || true
         fi
 
         local tmp_conf="${DNSMASQ_AD}.tmp"
@@ -168,9 +169,9 @@ cmd_adfilter_apply() {
                 echo "address=/${d}/0.0.0.0"
             done
             if [ -f "${STORE}" ]; then
-                jq -r '.ad_filter.custom_block[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//; s/^\.//; s/^[[:space:]]*//; s/[[:space:]]*$//' | while IFS= read -r cd; do
+                jq -r '.ad_filter.custom_block[]? // empty' "${STORE}" 2>/dev/null | sed 's/\r$//; s/^\.//; s/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]' | while IFS= read -r cd; do
                     [ -n "${cd}" ] || continue
-                    if [[ "${cd}" =~ ^[A-Za-z0-9.-]+$ ]]; then
+                    if [[ "${cd}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
                         if [ -s "${allow_file}" ] && grep -Fxq "${cd}" "${allow_file}"; then
                             continue
                         fi
@@ -179,8 +180,16 @@ cmd_adfilter_apply() {
                 done
             fi
         } > "${tmp_conf}"
-        rm -f "${allow_file}"
+        if [ -f "${DNSMASQ_AD}" ]; then
+            prev_bak="$(mktemp /tmp/r28s-adprev.XXXXXX)"
+            cp -f "${DNSMASQ_AD}" "${prev_bak}"
+        fi
         mv -f "${tmp_conf}" "${DNSMASQ_AD}"
+        if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/dev/null 2>&1; then
+            if [ -n "${prev_bak}" ]; then mv -f "${prev_bak}" "${DNSMASQ_AD}"; prev_bak=""; else rm -f "${DNSMASQ_AD}"; fi
+            echo "ERROR: dnsmasq --test failed for VPN ad-filter" >&2
+            return 1
+        fi
     else
         rm -f "${DNSMASQ_AD}"
     fi
@@ -199,7 +208,9 @@ cmd_singbox_stop() {
     fi
     pkill -x sing-box >/dev/null 2>&1 || true
     sleep 0.3
-    ip link del tun0 >/dev/null 2>&1 || true
+    if ! pgrep -x openvpn >/dev/null 2>&1; then
+        ip link del tun0 >/dev/null 2>&1 || true
+    fi
     /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
 }
 
@@ -367,26 +378,24 @@ cmd_extip() {
     fi
 
     local raw ip="" country="" cc="" isp=""
-    raw="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ipwho.is/' 2>/dev/null || true)"
+    raw="$(curl -fsSL --connect-timeout 3 --max-time 3 "${curl_proxy[@]}" 'https://ipwho.is/' 2>/dev/null || true)"
     if [ -n "${raw}" ] && printf '%s' "${raw}" | jq -e '.ip' >/dev/null 2>&1; then
         ip="$(printf '%s' "${raw}" | jq -r '.ip // ""')"
         country="$(printf '%s' "${raw}" | jq -r '.country // ""')"
         cc="$(printf '%s' "${raw}" | jq -r '.country_code // ""')"
         isp="$(printf '%s' "${raw}" | jq -r '.connection.isp // .connection.org // ""')"
     else
-        ip="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ifconfig.me/ip' 2>/dev/null | tr -d '[:space:]' || true)"
+        ip="$(curl -fsSL --connect-timeout 3 --max-time 3 "${curl_proxy[@]}" 'https://ifconfig.me/ip' 2>/dev/null | tr -d '[:space:]' || true)"
     fi
     if [ -z "${ip}" ] && [ "${sb_up}" -eq 1 ] && [ "${tun_up}" -eq 1 ]; then
         curl_proxy=( --socks5-hostname "127.0.0.1:${socks_port}" )
         via="socks5 (tun0 fallback)"
-        raw="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ipwho.is/' 2>/dev/null || true)"
+        raw="$(curl -fsSL --connect-timeout 3 --max-time 3 "${curl_proxy[@]}" 'https://ipwho.is/' 2>/dev/null || true)"
         if [ -n "${raw}" ] && printf '%s' "${raw}" | jq -e '.ip' >/dev/null 2>&1; then
             ip="$(printf '%s' "${raw}" | jq -r '.ip // ""')"
             country="$(printf '%s' "${raw}" | jq -r '.country // ""')"
             cc="$(printf '%s' "${raw}" | jq -r '.country_code // ""')"
             isp="$(printf '%s' "${raw}" | jq -r '.connection.isp // .connection.org // ""')"
-        else
-            ip="$(curl -fsSL --connect-timeout 5 --max-time 6 "${curl_proxy[@]}" 'https://ifconfig.me/ip' 2>/dev/null | tr -d '[:space:]' || true)"
         fi
     fi
     jq -n --arg ip "${ip}" --arg country "${country}" --arg cc "${cc}" --arg isp "${isp}" --arg via "${via}" \
@@ -438,6 +447,7 @@ case "${cmd}" in
         wg-quick up /etc/wireguard/wg0.conf
         ensure_vpn_sysctl
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        pgrep -x nfqws >/dev/null 2>&1 && /usr/local/sbin/r28s-zapretctl apply >/dev/null 2>&1 || true
         killall -HUP dnsmasq 2>/dev/null || true
         ;;
     wg-down)
@@ -446,6 +456,7 @@ case "${cmd}" in
         ;;
     awg-save)
         tmp="$(mktemp /tmp/awg-conf.XXXXXX)"
+        trap 'rm -f "${tmp}"' EXIT
         sed 's/\r$//' > "${tmp}"
         grep -q '^\[Interface\]' "${tmp}" || { rm -f "${tmp}"; echo "ERROR: Missing [Interface] section" >&2; exit 1; }
         check_awg_jmin_jmax "${tmp}"
@@ -454,12 +465,13 @@ case "${cmd}" in
         mkdir -p /etc/amnezia/amneziawg
         chmod 0700 /etc/amnezia/amneziawg
         ln -sf /etc/wireguard/awg0.conf /etc/amnezia/amneziawg/awg0.conf
+        trap - EXIT
         ;;
     awg-up)
         command -v awg-quick >/dev/null 2>&1 || { echo "AmneziaWG tools not installed in this image" >&2; exit 1; }
         [ -s /etc/wireguard/awg0.conf ] || { echo "Missing /etc/wireguard/awg0.conf" >&2; exit 1; }
         check_awg_jmin_jmax /etc/wireguard/awg0.conf
-        mkdir -p /etc/amnezia/amneziawg
+        mkdir -p /etc/amnezia/amneziawg /var/log/r28s
         ln -sf /etc/wireguard/awg0.conf /etc/amnezia/amneziawg/awg0.conf
         ensure_vpn_sysctl
         awg_engine="userspace"
@@ -467,14 +479,24 @@ case "${cmd}" in
             awg_engine="$(jq -r '.settings.awg_engine // "userspace"' "${STORE}" 2>/dev/null || echo "userspace")"
         fi
         awg-quick down /etc/wireguard/awg0.conf >/dev/null 2>&1 || true
+        # Close inherited FDs 3..9 so amneziawg-go never holds Go CombinedOutput() pipes open
         if [ "${awg_engine}" != "kernel" ] && [ -x /usr/local/bin/amneziawg-go ]; then
-            WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go awg-quick up /etc/wireguard/awg0.conf
+            (
+                for fd in 3 4 5 6 7 8 9; do eval "exec ${fd}>&-" 2>/dev/null || true; done
+                WG_I_PREFER_BUGGY_USERSPACE_TO_POLISHED_KMOD=1 \
+                WG_QUICK_USERSPACE_IMPLEMENTATION=/usr/local/bin/amneziawg-go \
+                    awg-quick up /etc/wireguard/awg0.conf </dev/null >/var/log/r28s/awg.log 2>&1
+            )
         else
             modprobe amneziawg 2>/dev/null || true
-            awg-quick up /etc/wireguard/awg0.conf
+            (
+                for fd in 3 4 5 6 7 8 9; do eval "exec ${fd}>&-" 2>/dev/null || true; done
+                awg-quick up /etc/wireguard/awg0.conf </dev/null >/var/log/r28s/awg.log 2>&1
+            )
         fi
         ensure_vpn_sysctl
         /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
+        pgrep -x nfqws >/dev/null 2>&1 && /usr/local/sbin/r28s-zapretctl apply >/dev/null 2>&1 || true
         killall -HUP dnsmasq 2>/dev/null || true
         ;;
     awg-down)
@@ -483,6 +505,7 @@ case "${cmd}" in
         ;;
     singbox-save)
         tmp="$(mktemp /tmp/sb-conf.XXXXXX)"
+        trap 'rm -f "${tmp}"' EXIT
         sed 's/\r$//' > "${tmp}"
         jq . "${tmp}" >/dev/null
         if command -v sing-box >/dev/null 2>&1; then
@@ -490,19 +513,26 @@ case "${cmd}" in
         fi
         mv -f "${tmp}" "${SB_CONF}"
         chmod 0600 "${SB_CONF}"
+        trap - EXIT
         ;;
     singbox-start)
         cmd_singbox_start
+        pgrep -x nfqws >/dev/null 2>&1 && /usr/local/sbin/r28s-zapretctl apply >/dev/null 2>&1 || true
         ;;
     singbox-stop)
         cmd_singbox_stop
         ;;
     ovpn-save)
-        sed 's/\r$//' > "${OVPN_CONF}"
-        chmod 0600 "${OVPN_CONF}"
+        tmp="$(mktemp /tmp/ovpn-conf.XXXXXX)"
+        trap 'rm -f "${tmp}"' EXIT
+        sed 's/\r$//' > "${tmp}"
+        chmod 0600 "${tmp}"
+        mv -f "${tmp}" "${OVPN_CONF}"
+        trap - EXIT
         ;;
     ovpn-start)
         cmd_ovpn_start
+        pgrep -x nfqws >/dev/null 2>&1 && /usr/local/sbin/r28s-zapretctl apply >/dev/null 2>&1 || true
         ;;
     ovpn-stop)
         cmd_ovpn_stop

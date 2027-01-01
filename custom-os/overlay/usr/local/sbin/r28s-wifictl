@@ -33,7 +33,7 @@ cmd_status() {
                     cur_if="$(echo "${line}" | awk '{print $2}')"
                     [ -n "${cur_if}" ] || continue
                     local info band24="false" band5="false" txpow="" ch="" freq="" width="" mode=""
-                    info="$(iw dev "${cur_if}" info 2>/dev/null || true)"
+                    info="$(timeout 8 iw dev "${cur_if}" info 2>/dev/null || true)"
                     ch="$(printf '%s\n' "${info}" | awk '/channel /{print $2; exit}' || true)"
                     freq="$(printf '%s\n' "${info}" | awk '/channel /{gsub(/[()]/,"",$3); print $3; exit}' || true)"
                     width="$(printf '%s\n' "${info}" | awk '/width:/{for(i=1;i<=NF;i++) if($i=="width:") print $(i+1); exit}' || true)"
@@ -41,9 +41,9 @@ cmd_status() {
                     mode="$(printf '%s\n' "${info}" | awk '/type /{print $2; exit}' || true)"
                     if [ -n "${cur_phy}" ]; then
                         local pinfo
-                        pinfo="$(iw phy "${cur_phy}" info 2>/dev/null || true)"
-                        printf '%s\n' "${pinfo}" | grep -q 'Band 1:' && band24="true"
-                        printf '%s\n' "${pinfo}" | grep -q 'Band 2:' && band5="true"
+                        pinfo="$(timeout 8 iw phy "${cur_phy}" info 2>/dev/null || true)"
+                        printf '%s\n' "${pinfo}" | grep -qE '24[0-9]{2}(\.[0-9]+)? MHz' && band24="true"
+                        printf '%s\n' "${pinfo}" | grep -qE '5[0-9]{3}(\.[0-9]+)? MHz' && band5="true"
                     fi
                     local drv=""
                     if [ -L "/sys/class/net/${cur_if}/device/driver" ]; then
@@ -160,9 +160,14 @@ cmd_scan() {
         jq -n '{networks:[],recommended_24g:6,recommended_5g:36,warning:"Wi-Fi интерфейс не найден"}'
         return 0
     fi
-    ip link set "${iface}" up 2>/dev/null || true
-    local raw
-    raw="$(iw dev "${iface}" scan 2>/dev/null || true)"
+    local was_down=0 raw
+    if ! ip link show "${iface}" 2>/dev/null | grep -q '<[^>]*UP'; then
+        was_down=1
+        ip link set "${iface}" up 2>/dev/null || true
+    fi
+    raw="$(timeout 12 iw dev "${iface}" scan ap-force 2>/dev/null || true)"
+    [ -n "${raw}" ] || raw="$(timeout 12 iw dev "${iface}" scan 2>/dev/null || true)"
+    [ "${was_down}" -eq 1 ] && ip link set "${iface}" down 2>/dev/null || true
     if [ -z "${raw}" ]; then
         jq -n '{networks:[],recommended_24g:6,recommended_5g:36,warning:"Нет результатов сканирования (адаптер занят AP или нет сетей)"}'
         return 0
@@ -204,6 +209,8 @@ cmd_scan() {
             sec="WPA3"
         elif [[ "${line}" == *"WPA:"* ]] && [ "${sec}" = "Open" ]; then
             sec="WPA"
+        elif [[ "${line}" == *"capability:"* ]] && [[ "${line}" == *"Privacy"* ]] && [ "${sec}" = "Open" ]; then
+            sec="WEP"
         fi
     done <<< "${raw}"
     flush_net

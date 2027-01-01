@@ -10,10 +10,11 @@ DEFAULT_REF="redroid/redroid:11.0.0-latest"
 
 sleep 15
 fail_count=0
+preload_fails=0
 
 while true; do
-    if [ ! -f "${MANUAL_STOP}" ] && rc-update show default 2>/dev/null | grep -qw docker; then
-        if ! docker info >/dev/null 2>&1; then
+    if [ ! -f "${MANUAL_STOP}" ] && rc-update show default 2>/dev/null | awk '{print $1}' | grep -qx docker; then
+        if ! timeout 5 docker info >/dev/null 2>&1; then
             if /usr/local/sbin/r28s-dockerctl ensure --quiet >/dev/null 2>&1; then
                 fail_count=0
             else
@@ -31,17 +32,37 @@ while true; do
         fi
     fi
 
-    if docker info >/dev/null 2>&1 && [ -s "${BUNDLE_TAR}" ]; then
+    if [ "${preload_fails}" -lt 3 ] && timeout 5 docker info >/dev/null 2>&1 && [ -s "${BUNDLE_TAR}" ]; then
         ref="${DEFAULT_REF}"
         if [ -r "${BUNDLE_REF}" ]; then
             r="$(tr -d '\r\n ' < "${BUNDLE_REF}" 2>/dev/null || true)"
             [ -n "${r}" ] && ref="${r}"
         fi
-        if ! docker image inspect "${ref}" >/dev/null 2>&1; then
+        if ! timeout 5 docker image inspect "${ref}" >/dev/null 2>&1; then
             if command -v ionice >/dev/null 2>&1; then
-                ionice -c 3 nice -n 19 /usr/local/sbin/r28s-androidctl preload-bundled >/dev/null 2>&1 || true
+                if ionice -c 3 nice -n 19 /usr/local/sbin/r28s-androidctl preload-bundled >/dev/null 2>&1; then
+                    preload_fails=0
+                else
+                    preload_fails=$((preload_fails + 1))
+                    case "${preload_fails}" in
+                        1) sleep 60 ;;
+                        2) sleep 180 ;;
+                        *) sleep 600 ;;
+                    esac
+                    continue
+                fi
             else
-                nice -n 19 /usr/local/sbin/r28s-androidctl preload-bundled >/dev/null 2>&1 || true
+                if nice -n 19 /usr/local/sbin/r28s-androidctl preload-bundled >/dev/null 2>&1; then
+                    preload_fails=0
+                else
+                    preload_fails=$((preload_fails + 1))
+                    case "${preload_fails}" in
+                        1) sleep 60 ;;
+                        2) sleep 180 ;;
+                        *) sleep 600 ;;
+                    esac
+                    continue
+                fi
             fi
         fi
     fi

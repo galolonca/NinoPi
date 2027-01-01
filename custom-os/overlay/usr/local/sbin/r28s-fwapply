@@ -74,29 +74,46 @@ case "${FW_FWD_ACT}" in drop|reject) ;; *) FW_FWD_ACT="drop" ;; esac
 case "${FW_OUT_MODE}" in allowed|blocked) ;; *) FW_OUT_MODE="allowed" ;; esac
 case "${GEO_MODE}" in block|allow) ;; *) GEO_MODE="block" ;; esac
 
-# Runtime sysctl security hardening (NEVER set global rp_filter=1 — breaks VPN policy routing & Docker)
+# Ensure Docker's iptables FORWARD policy never blocks router forwarding
+command -v iptables >/dev/null 2>&1 && iptables -P FORWARD ACCEPT 2>/dev/null || true
+command -v iptables-legacy >/dev/null 2>&1 && iptables-legacy -P FORWARD ACCEPT 2>/dev/null || true
+
+# Runtime sysctl security hardening (keep all.rp_filter=0 so per-iface rp_filter=1/0/2 takes effect)
 if [ "${SYN_PROT}" = "true" ]; then
     sysctl -w net.ipv4.tcp_syncookies=1 >/dev/null 2>&1 || true
 else
     sysctl -w net.ipv4.tcp_syncookies=0 >/dev/null 2>&1 || true
 fi
-sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.all.src_valid_mark=1 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.default.src_valid_mark=1 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+[ -e /proc/sys/net/ipv4/conf/br-lan/rp_filter ] && sysctl -w net.ipv4.conf.br-lan.rp_filter=2 >/dev/null 2>&1 || true
 
 VPN_STORE="/etc/r28s/vpn-client.json"
 VPN_ACTIVE=0
 SB_RUNNING=0
+SB_TUN=0
 if pgrep -x sing-box >/dev/null 2>&1; then
     SB_RUNNING=1
     VPN_ACTIVE=1
+    if [ -s /etc/sing-box/config.json ] && jq -e '.inbounds[]? | select(.type=="tun")' /etc/sing-box/config.json >/dev/null 2>&1; then
+        SB_TUN=1
+    fi
 fi
 if ip link show tun0 >/dev/null 2>&1 || ip link show wg0 >/dev/null 2>&1 || ip link show awg0 >/dev/null 2>&1 || pgrep -x openvpn >/dev/null 2>&1; then
     VPN_ACTIVE=1
 fi
-if [ "${SB_RUNNING}" -eq 1 ]; then
+VPN_KILLSWITCH="false"
+VPN_AD_DNSMASQ="false"
+if [ -f "${VPN_STORE}" ]; then
+    VPN_KILLSWITCH="$(jq -r 'if .settings.kill_switch == true then "true" else "false" end' "${VPN_STORE}" 2>/dev/null || echo "false")"
+    VPN_AD_DNSMASQ="$(jq -r 'if (.ad_filter.enabled == true) and (.ad_filter.apply_dnsmasq == true) then "true" else "false" end' "${VPN_STORE}" 2>/dev/null || echo "false")"
+    VPN_PROF_SET="$(jq -r '.active_profile_id // ""' "${VPN_STORE}" 2>/dev/null || echo "")"
+    [ -n "${VPN_PROF_SET}" ] && VPN_ACTIVE=1
+fi
+if [ "${SB_RUNNING}" -eq 1 ] && [ "${SB_TUN}" -eq 1 ]; then
     TUN_NAT_RULE='        oifname != "tun0" oifname "tun*" masquerade\n'
     SB_FWD_EARLY='        iifname "br-lan" oifname "tun0" accept\n        iifname "tun0" oifname "br-lan" accept\n'
 else
@@ -108,15 +125,7 @@ if [ "${STRICT_RPF}" = "true" ] && [ "${VPN_ACTIVE}" -eq 0 ] && [ -e "/proc/sys/
 elif [ -e "/proc/sys/net/ipv4/conf/${WAN_EGRESS}/rp_filter" ]; then
     sysctl -w "net.ipv4.conf.${WAN_EGRESS}.rp_filter=2" >/dev/null 2>&1 || true
 fi
-
-VPN_KILLSWITCH="false"
-VPN_AD_DNSMASQ="false"
-if [ -f "${VPN_STORE}" ]; then
-    VPN_KILLSWITCH="$(jq -r 'if .settings.kill_switch == true then "true" else "false" end' "${VPN_STORE}" 2>/dev/null || echo "false")"
-    VPN_AD_DNSMASQ="$(jq -r 'if (.ad_filter.enabled == true) and (.ad_filter.apply_dnsmasq == true) then "true" else "false" end' "${VPN_STORE}" 2>/dev/null || echo "false")"
-    VPN_PROF_SET="$(jq -r '.active_profile_id // ""' "${VPN_STORE}" 2>/dev/null || echo "")"
-    [ -n "${VPN_PROF_SET}" ] && VPN_ACTIVE=1
-fi
+[ -e /proc/sys/net/ipv4/conf/tun0/rp_filter ] && sysctl -w net.ipv4.conf.tun0.rp_filter=0 >/dev/null 2>&1 || true
 if [ "${LOG_BLOCKED}" = "true" ]; then
     sysctl -w net.ipv4.conf.all.log_martians=1 >/dev/null 2>&1 || true
 else
@@ -151,7 +160,7 @@ log_line() {
 
 ROUTE_EN="$(jq -r '.android.route_enabled // false' "${CFG}")"
 ROUTE_MODE="$(jq -r '.android.route_mode // "all"' "${CFG}")"
-ROUTE_IPS="$(jq -r '(.android.route_ips // []) | join(", ")' "${CFG}")"
+ROUTE_IPS="$(read_cidr_elems '.android.route_ips[]?')"
 
 NFT_FILE="/etc/nftables.d/r28s.nft"
 IPBL_ELEMS_FILE="/var/lib/r28s/ipblocklist/elements.nft"
@@ -179,9 +188,11 @@ while IFS=$'\t' read -r proto ext_port dest_ip dest_port; do
     case "${proto}" in tcp|udp) ;; *) continue ;; esac
     case "${ext_port}" in ''|*[!0-9]*) continue ;; esac
     case "${dest_port}" in ''|*[!0-9]*) continue ;; esac
+    [ "${ext_port}" -ge 1 ] && [ "${ext_port}" -le 65535 ] || continue
+    [ "${dest_port}" -ge 1 ] && [ "${dest_port}" -le 65535 ] || continue
     [[ "${dest_ip}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || continue
     DNAT_LINES="${DNAT_LINES}        iifname \"${WAN_EGRESS}\" ${proto} dport ${ext_port} dnat to ${dest_ip}:${dest_port}\n"
-    FORWARD_ALLOW_LINES="${FORWARD_ALLOW_LINES}        ip daddr ${dest_ip} ${proto} dport ${dest_port} ct state new accept\n"
+    FORWARD_ALLOW_LINES="${FORWARD_ALLOW_LINES}        iifname \"${WAN_EGRESS}\" ct status dnat ip daddr ${dest_ip} ${proto} dport ${dest_port} ct state new accept\n"
 done < <(jq -r '.port_forwards[]? | [.proto, (.ext_port|tostring), .dest_ip, (.dest_port|tostring)] | @tsv' "${CFG}")
 
 DNS_FORCE_LINES=""
@@ -266,17 +277,21 @@ if [ "${IDS_EN}" = "true" ] && [ "${PORTSCAN_PROT}" = "true" ]; then
 fi
 
 OUTGOING_FWD_RULES=""
+CONTAINER_FWD_RULES=""
 if [ "${VPN_KILLSWITCH}" = "true" ] && [ "${VPN_ACTIVE}" -eq 1 ]; then
-    # VPN Kill Switch: LAN traffic may only traverse VPN/container interfaces, never raw WAN
+    # VPN Kill Switch: LAN and container traffic may only traverse VPN/container interfaces, never raw WAN
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname { \"wg*\", \"awg*\", \"tun*\", \"br-*\", \"docker0\" } accept\n"
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" counter drop comment \"vpn_killswitch\"\n"
+    CONTAINER_FWD_RULES="        iifname \"docker0\" oifname { \"docker0\", \"wg*\", \"awg*\", \"tun*\" } accept\n        iifname != \"br-lan\" iifname \"br-*\" oifname { \"br-*\", \"wg*\", \"awg*\", \"tun*\" } accept\n"
 elif [ "${FW_OUT_MODE}" = "blocked" ]; then
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" tcp dport { 53, 80, 443, 853 } accept\n"
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" udp dport { 53, 123, 443, 1194, 51820 } accept\n"
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" ip protocol icmp accept\n"
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname { \"wg*\", \"awg*\", \"tun*\", \"br-*\", \"docker0\" } accept\n"
+    CONTAINER_FWD_RULES="        iifname \"docker0\" oifname { \"docker0\", \"${WAN_EGRESS}\", \"wg*\", \"awg*\", \"tun*\" } accept\n        iifname != \"br-lan\" iifname \"br-*\" oifname { \"br-*\", \"${WAN_EGRESS}\", \"wg*\", \"awg*\", \"tun*\" } accept\n"
 else
     OUTGOING_FWD_RULES="        iifname \"br-lan\" oifname { \"${WAN_EGRESS}\", \"wg*\", \"awg*\", \"tun*\", \"br-*\", \"docker0\" } accept\n"
+    CONTAINER_FWD_RULES="        iifname \"docker0\" oifname { \"docker0\", \"${WAN_EGRESS}\", \"wg*\", \"awg*\", \"tun*\" } accept\n        iifname != \"br-lan\" iifname \"br-*\" oifname { \"br-*\", \"${WAN_EGRESS}\", \"wg*\", \"awg*\", \"tun*\" } accept\n"
 fi
 
 LOG_IN_RULE=""
@@ -314,7 +329,7 @@ render_nft() {
         include \"${PROV_BLOCK_FILE}\"
     }"
         prov_b_in="        iifname { ${ZONE_IF_ELEMS} } ip saddr != @whitelist_v4 ip saddr @ids_prov_block_v4 jump sec_drop_provider\n"
-        prov_b_out="        oifname { ${ZONE_IF_ELEMS} } ip daddr @ids_prov_block_v4 jump sec_drop_provider\n"
+        prov_b_out="        oifname { ${ZONE_IF_ELEMS} } ip daddr @ids_prov_block_v4 jump sec_drop_provider_out\n"
     fi
 
     if [ "${use_prov}" = "1" ] && [ "${IDS_EN}" = "true" ] && [ -s "${PROV_MON_FILE}" ]; then
@@ -433,6 +448,11 @@ $(log_line "IDS_PROVIDER" "${LOG_DROP_HOSTILE}")
         counter ${IPS_VERDICT} comment "sec_provider"
     }
 
+    chain sec_drop_provider_out {
+$(log_line "IDS_PROVIDER_OUT" "${LOG_DROP_HOSTILE}")
+        counter ${IPS_VERDICT} comment "sec_provider"
+    }
+
     chain sec_mon_provider {
 $(log_line "IDS_MON" "${LOG_BLOCKED}")
         counter return comment "sec_provider_mon"
@@ -481,12 +501,13 @@ $(log_line "SSH_BRUTE")
         iif "lo" accept
         ip saddr @blacklist_v4 jump sec_drop_blacklist
         ip saddr != @whitelist_v4 ip saddr @autoban_v4 jump sec_drop_autoban
+        # DHCP client replies on WAN before GeoIP/blocklists
+        iifname "${WAN_EGRESS}" udp sport 67 udp dport 68 accept
+        ct state established,related accept
 $(printf '%b' "${prov_b_in}")
 $(printf '%b' "${prov_m_in}")
 $(printf '%b' "${ipbl_in}")
 $(printf '%b' "${geo_in}")
-        ct state established,related accept
-$(printf '%b' "${SB_FWD_EARLY}")
 $(printf '%b' "${INVALID_RULE}")
 $(printf '%b' "${NEWNOTSYN_RULE}")
 $(printf '%b' "${SMB_RULE_IN}")
@@ -501,8 +522,7 @@ $(printf '%b' "${ICMP_RULES}")
         iifname "tun*" accept
         iifname != "br-lan" iifname "br-*" accept
 
-        # DHCP client replies on WAN and optional guarded management access
-        iifname "${WAN_EGRESS}" udp sport 67 udp dport 68 accept
+        # Optional guarded management access on WAN
 $(printf '%b' "${WAN_MGMT_RULES}")
 $(printf '%b' "${WAN_PROBE_RULE}")
 $(printf '%b' "${LOG_IN_RULE}")
@@ -515,6 +535,8 @@ $(printf '%b' "${IN_FINAL_RULE}")
         ip saddr @blacklist_v4 jump sec_drop_blacklist
         ip daddr @blacklist_v4 jump sec_drop_blacklist
         ip saddr != @whitelist_v4 ip saddr @autoban_v4 jump sec_drop_autoban
+        ct state established,related accept
+$(printf '%b' "${SB_FWD_EARLY}")
 $(printf '%b' "${prov_b_in}")
 $(printf '%b' "${prov_b_out}")
 $(printf '%b' "${prov_m_in}")
@@ -523,8 +545,6 @@ $(printf '%b' "${ipbl_in}")
 $(printf '%b' "${ipbl_out}")
 $(printf '%b' "${geo_in}")
 $(printf '%b' "${geo_out}")
-        ct state established,related accept
-$(printf '%b' "${SB_FWD_EARLY}")
 $(printf '%b' "${INVALID_RULE}")
 $(printf '%b' "${SMB_RULE_FWD}")
 
@@ -534,8 +554,7 @@ $(printf '%b' "${SMB_RULE_FWD}")
         # LAN outbound (Allowed or IPFire Blocked policy)
 $(printf '%b' "${OUTGOING_FWD_RULES}")
         iifname { "wg*", "awg*", "tun*" } oifname "br-lan" accept
-        iifname "docker0" oifname { "docker0", "${WAN_EGRESS}", "wg*", "awg*", "tun*" } accept
-        iifname != "br-lan" iifname "br-*" oifname { "br-*", "${WAN_EGRESS}", "wg*", "awg*", "tun*" } accept
+$(printf '%b' "${CONTAINER_FWD_RULES}")
         iifname "br-lan" oifname "docker0" accept
 $(printf '%b' "${FORWARD_ALLOW_LINES}")
 $(printf '%b' "${FWD_FINAL_RULE}")
@@ -563,6 +582,10 @@ $(printf '%b' "${MANGLE_RULES}")
 EOF
 }
 
+# Snapshot dynamic autoban_v4 IPv4 elements so reloads don't wipe active bans
+SAVED_AUTOBAN=""
+SAVED_AUTOBAN="$(nft list set inet r28s autoban_v4 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | sort -u | paste -sd, - || true)"
+
 render_nft 1 1 1
 NFT_ERR=""
 if ! NFT_ERR="$(nft -c -f "${NFT_FILE}" 2>&1)"; then
@@ -577,11 +600,23 @@ if ! NFT_ERR="$(nft -c -f "${NFT_FILE}" 2>&1)"; then
         sed -i '/log prefix/d' "${NFT_FILE}"
     fi
 fi
-nft -f "${NFT_FILE}"
+if nft -f "${NFT_FILE}"; then
+    cp -f "${NFT_FILE}" "${NFT_FILE}.good" 2>/dev/null || true
+elif [ -s "${NFT_FILE}.good" ]; then
+    printf '[%s] [WARN] nft apply failed; restoring last-known-good ruleset\n' "$(date -u +%FT%TZ)" >&2
+    nft -f "${NFT_FILE}.good" || true
+fi
 
-# Sync policy routing rule for Android VPN table 280
-if [ "${ROUTE_EN}" = "true" ] && [ -n "${ANDROID_BR}" ]; then
-    ip route replace default via 172.28.0.2 dev "${ANDROID_BR}" table 280 2>/dev/null || true
+if [ -n "${SAVED_AUTOBAN}" ]; then
+    nft add element inet r28s autoban_v4 "{ ${SAVED_AUTOBAN//,/, } }" >/dev/null 2>&1 || true
+fi
+
+# Sync policy routing rule for Android VPN table 280 (only when Redroid is running AND table 280 has default route)
+REDROID_RUNNING=0
+if [ -n "${ANDROID_BR}" ] && command -v docker >/dev/null 2>&1; then
+    [ "$(timeout 3 docker inspect -f '{{.State.Running}}' r28s-redroid 2>/dev/null || echo false)" = "true" ] && REDROID_RUNNING=1
+fi
+if [ "${ROUTE_EN}" = "true" ] && [ "${REDROID_RUNNING}" -eq 1 ] && ip route show table 280 2>/dev/null | grep -q '^default '; then
     ip rule del fwmark 0x28 table 280 2>/dev/null || true
     ip rule add pref 100 fwmark 0x28 table 280 2>/dev/null || true
 else

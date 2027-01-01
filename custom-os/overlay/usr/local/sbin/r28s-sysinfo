@@ -335,9 +335,21 @@ done
 USB_JSON="$(printf '%s]' "${USB_JSON}" | jq -c 'sort_by(.port | split(".") | map(split("-") | map(tonumber? // 0)))' 2>/dev/null || echo '[]')"
 
 SD_PRESENT="false"
-[ -b /dev/mmcblk1 ] && SD_PRESENT="true"
 EMMC_PRESENT="false"
-[ -b /dev/mmcblk0 ] && EMMC_PRESENT="true"
+for _blk in /sys/block/mmcblk*; do
+    [ -e "${_blk}" ] || continue
+    _mtype="$(cat "${_blk}/device/type" 2>/dev/null || true)"
+    case "${_mtype}" in
+        SD)  SD_PRESENT="true" ;;
+        MMC) EMMC_PRESENT="true" ;;
+        *)
+            case "$(basename "${_blk}")" in
+                mmcblk1) SD_PRESENT="true" ;;
+                mmcblk0) EMMC_PRESENT="true" ;;
+            esac
+            ;;
+    esac
+done
 
 # DHCP leases JSON (safely escaped via jq)
 LEASES_JSON="["
@@ -357,22 +369,22 @@ if [ -r /var/lib/misc/dnsmasq.leases ]; then
 fi
 LEASES_JSON="${LEASES_JSON}]"
 
-# Service statuses JSON (instant OpenRC state file + pgrep fallback — no slow rc-service forks)
+# Service statuses JSON (live process check for daemons, OpenRC fallback for oneshots)
 SVC_JSON="{"
 FIRST=1
-for s in r28s-network r28s-firewall r28s-webui r28s-vpn-watch dnsmasq sshd chronyd docker; do
+for s in r28s-network r28s-firewall r28s-webui r28s-vpn-watch r28s-docker-auto dnsmasq sshd chronyd docker crond; do
     st="stopped"
-    if [ -e "/run/openrc/started/${s}" ]; then
-        st="running"
-    else
-        case "${s}" in
-            r28s-webui) pgrep -x r28s-webui >/dev/null 2>&1 && st="running" ;;
-            dnsmasq)    pgrep -x dnsmasq >/dev/null 2>&1 && st="running" ;;
-            sshd)       pgrep -x sshd >/dev/null 2>&1 && st="running" ;;
-            chronyd)    pgrep -x chronyd >/dev/null 2>&1 && st="running" ;;
-            docker)     pgrep -x dockerd >/dev/null 2>&1 && st="running" ;;
-        esac
-    fi
+    case "${s}" in
+        r28s-webui)       pgrep -x r28s-webui >/dev/null 2>&1 && st="running" ;;
+        r28s-vpn-watch)   pgrep -f r28s-vpn-watch-loop >/dev/null 2>&1 && st="running" ;;
+        r28s-docker-auto) pgrep -f r28s-docker-auto-loop >/dev/null 2>&1 && st="running" ;;
+        dnsmasq)          pgrep -x dnsmasq >/dev/null 2>&1 && st="running" ;;
+        sshd)             pgrep -x sshd >/dev/null 2>&1 && st="running" ;;
+        chronyd)          pgrep -x chronyd >/dev/null 2>&1 && st="running" ;;
+        docker)           pgrep -x dockerd >/dev/null 2>&1 && st="running" ;;
+        crond)            pgrep -x crond >/dev/null 2>&1 && st="running" ;;
+        *)                [ -e "/run/openrc/started/${s}" ] && st="running" ;;
+    esac
     [ "${FIRST}" -eq 1 ] || SVC_JSON="${SVC_JSON},"
     FIRST=0
     SVC_JSON="${SVC_JSON}\"${s}\":\"${st}\""

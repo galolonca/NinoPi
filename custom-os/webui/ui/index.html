@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>R28S-OS v2.1.6 — NanoPi R28S Router</title>
+  <title>NanoCore OS v3.0.0 — NanoPi R28S Router</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="desktop.css" />
 </head>
@@ -11,10 +11,10 @@
   <div id="global-loader" class="global-loader" aria-hidden="true"><div id="global-loader-fill" class="global-loader-fill"></div></div>
   <div id="login-view" class="login-wrap hidden">
     <form id="login-form" class="card login-card">
-      <h1>R28S-OS <small class="muted" style="font-size:.55em;font-weight:500">v2.1.6</small></h1>
-      <p class="muted" data-i18n="login_sub">Панель управления NanoPi R28S (RK3528A)</p>
+      <h1>NanoCore OS <small class="muted" style="font-size:.55em;font-weight:500">v3.0.0</small></h1>
+      <p class="muted" data-i18n="login_sub">Панель управления NanoCore OS (NanoPi R28S / RK3528A)</p>
       <label><span data-i18n="login_user">Логин</span> <input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
-      <label><span data-i18n="login_pass">Пароль</span> <input type="password" id="login-pass" placeholder="r28s-admin" autocomplete="current-password" required /></label>
+      <label><span data-i18n="login_pass">Пароль</span> <input type="password" id="login-pass" placeholder="nanocore-admin" autocomplete="current-password" required /></label>
       <div id="login-err" class="err-msg hidden"></div>
       <button type="submit" class="btn primary full" data-i18n="login_btn">Войти</button>
     </form>
@@ -23,7 +23,7 @@
   <div id="app-view" class="app hidden">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-title">R28S-OS <span class="muted" style="font-size:.75em;font-weight:500">v2.1.6</span></div>
+        <div class="brand-title">NanoCore OS <span class="muted" style="font-size:.75em;font-weight:500">v3.0.0</span></div>
         <div class="brand-sub" id="sb-host">NanoPi R28S</div>
       </div>
       <nav class="nav">
@@ -57,7 +57,7 @@
         <div class="grid-2">
           <div class="card">
             <h3 data-i18n="dash_ifaces">Сетевые интерфейсы</h3>
-            <table class="tbl"><thead><tr><th>Порт</th><th>Статус</th><th>IP</th><th>Скорость</th><th>RX / TX</th></tr></thead><tbody id="tbl-ifaces"></tbody></table>
+            <div class="tbl-scroll"><table class="tbl"><thead><tr><th>Порт</th><th>Статус</th><th>IP</th><th>Скорость</th><th>RX / TX</th></tr></thead><tbody id="tbl-ifaces"></tbody></table></div>
           </div>
           <div class="card">
             <h3 data-i18n="dash_svc">Службы и память</h3>
@@ -67,7 +67,7 @@
         </div>
         <div class="card" style="margin-bottom:14px">
           <h3 data-i18n="dash_leases">Подключённые устройства (DHCP)</h3>
-          <table class="tbl"><thead><tr><th>Имя</th><th>IP</th><th>MAC</th></tr></thead><tbody id="tbl-leases"></tbody></table>
+          <div class="tbl-scroll"><table class="tbl"><thead><tr><th>Имя</th><th>IP</th><th>MAC</th></tr></thead><tbody id="tbl-leases"></tbody></table></div>
         </div>
         <div class="card">
           <div class="row between" style="margin-bottom:8px">
@@ -415,10 +415,10 @@
             <div id="ossub-cores" class="ossub">
               <div class="card">
                 <h3>Установленные VPN-ядра</h3>
-                <table class="tbl compact">
+                <div class="tbl-scroll"><table class="tbl compact">
                   <thead><tr><th>Ядро</th><th>Статус</th><th>Версия</th></tr></thead>
                   <tbody id="vc-cores-tbody"></tbody>
-                </table>
+                </table></div>
               </div>
             </div>
           </div>
@@ -432,10 +432,10 @@
               <input id="rp-new-name" placeholder="Мой профиль" style="width:240px" />
               <button class="btn primary" id="btn-rp-create">Создать профиль</button>
             </div>
-            <table class="tbl compact" style="margin-top:10px">
+            <div class="tbl-scroll"><table class="tbl compact" style="margin-top:10px">
               <thead><tr><th>Имя</th><th>Outbound по умолчанию</th><th>Статус</th><th>Действия</th></tr></thead>
               <tbody id="rp-list-tbody"></tbody>
-            </table>
+            </table></div>
           </div>
           <div class="card" style="margin-top:12px">
             <div class="row between">
@@ -596,6 +596,11 @@
                   <div id="zp-ips-list" class="tile-list"></div>
                 </div>
               </div>
+              <div class="card" style="margin-top:12px">
+                <h3>Исключённые домены (hosts_exclude)</h3>
+                <div class="row gap"><input id="zp-excl-in" class="grow" placeholder="local-site.ru" /><button class="btn" id="btn-zp-excl-add" data-i18n="add">Добавить</button></div>
+                <div id="zp-excl-list" class="tile-list"></div>
+              </div>
             </div>
             <div id="zpsub-strategies" class="zpsub">
               <div id="zp-strat-list" class="tile-list"></div>
@@ -605,7 +610,7 @@
                   <label>Имя <input id="zp-st-name" /></label>
                   <label>Описание <input id="zp-st-desc" /></label>
                 </div>
-                <label>Аргументы nfqws2 <textarea id="zp-st-args" rows="4" placeholder="--filter-tcp=443 --dpi-desync=fake"></textarea></label>
+                <label>Аргументы nfqws <textarea id="zp-st-args" rows="4" placeholder="--filter-tcp=443 --dpi-desync=multisplit"></textarea></label>
                 <button class="btn primary" id="btn-zp-st-create">Создать</button>
               </div>
             </div>
@@ -970,7 +975,7 @@
           </div>
           <div class="card">
             <h3 data-i18n="net_pf">Проброс портов (DNAT)</h3>
-            <table class="tbl"><thead><tr><th>Proto</th><th>Внеш. порт</th><th>Внут. IP</th><th>Внут. порт</th><th></th></tr></thead><tbody id="tbl-pf"></tbody></table>
+            <div class="tbl-scroll"><table class="tbl"><thead><tr><th>Proto</th><th>Внеш. порт</th><th>Внут. IP</th><th>Внут. порт</th><th></th></tr></thead><tbody id="tbl-pf"></tbody></table></div>
             <div class="row wrap gap">
               <select id="pf-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
               <input id="pf-ext" type="number" placeholder="8080" style="width:90px" />
@@ -988,6 +993,7 @@
           <h2 data-i18n="sec_title">Защита от взломов и IPS</h2>
           <div class="row gap" style="margin-top:0">
             <button class="btn" id="btn-sec-refresh" data-i18n="refresh">Обновить</button>
+            <button class="btn" id="btn-sec-update-all">Обновить все фиды</button>
             <button class="btn primary" id="btn-sec-save" data-i18n="save_apply">Сохранить и применить</button>
           </div>
         </div>
@@ -1470,7 +1476,7 @@
       <div class="wiz-head">
         <div class="wiz-head-row">
           <div>
-            <h2>Добро пожаловать в R28S-OS v2.1.6</h2>
+            <h2>Добро пожаловать в NanoCore OS v3.0.0</h2>
             <div class="muted small">Мастер первоначальной настройки (можно пропустить и открыть позже). Поля со звёздочкой <span class="req-star">*</span> обязательны; остальные можно оставить без изменений.</div>
           </div>
           <button type="button" class="win-btn close" id="wiz-close" title="Закрыть и пропустить">×</button>
@@ -1504,7 +1510,7 @@
 
         <div class="wiz-pane" data-step="2">
           <div class="grid-2" style="gap:10px">
-            <label><span>Имя хоста <span class="req-star">*</span></span> <input id="wiz-hostname" value="r28s-router" /></label>
+            <label><span>Имя хоста <span class="req-star">*</span></span> <input id="wiz-hostname" value="nanocore-router" /></label>
             <label><span>Часовой пояс <span class="req-star">*</span></span> <select id="wiz-tz"></select></label>
           </div>
           <div class="grid-2" style="gap:10px">
@@ -1517,10 +1523,19 @@
             </label>
             <label><span>IP-адрес роутера (LAN) <span class="req-star">*</span></span> <input id="wiz-lan-ip" value="192.168.10.1" /></label>
           </div>
+          <div id="wiz-wan-static-wrap" class="grid-2 hidden" style="gap:10px;margin-top:6px">
+            <label><span>Статический IP WAN (напр. 192.0.2.10/24)</span> <input id="wiz-wan-ip" placeholder="192.0.2.10/24" /></label>
+            <label><span>Шлюз WAN</span> <input id="wiz-wan-gw" placeholder="192.0.2.1" /></label>
+          </div>
+          <div id="wiz-wan-pppoe-wrap" class="grid-2 hidden" style="gap:10px;margin-top:6px">
+            <label><span>Логин PPPoE</span> <input id="wiz-pppoe-user" placeholder="user" /></label>
+            <label><span>Пароль PPPoE</span> <input type="password" id="wiz-pppoe-pass" placeholder="password" /></label>
+          </div>
+          <div id="wiz-lan-warn" class="small muted hidden" style="color:#fbbf24;margin-top:6px">⚠ При смене IP LAN адрес веб-панели изменится — после применения откройте новый IP в браузере.</div>
           <div style="border-top:1px solid var(--border);margin-top:8px;padding-top:10px">
             <label class="switch"><input type="checkbox" id="wiz-wifi-en" checked /><span>Включить Wi-Fi точку доступа</span></label>
             <div class="grid-3" style="gap:8px;margin-top:6px">
-              <label><span>SSID <span class="req-star">*</span></span> <input id="wiz-wifi-ssid" value="R28S-Router" maxlength="32" /></label>
+              <label><span>SSID <span class="req-star">*</span></span> <input id="wiz-wifi-ssid" value="NanoCore-Router" maxlength="32" /></label>
               <label>Новый пароль Wi-Fi (необязательно — пусто = оставить текущий; при смене 8–63 симв.) <input type="password" id="wiz-wifi-pass" placeholder="мин. 8 символов" /></label>
               <label>Диапазон
                 <select id="wiz-wifi-band">
@@ -1533,7 +1548,7 @@
         </div>
 
         <div class="wiz-pane" data-step="3">
-          <label>Новый пароль веб-панели (необязательно — по умолчанию <code>r28s-admin</code>; пусто = не менять, при смене мин. 6 симв.)
+          <label>Новый пароль веб-панели (необязательно — по умолчанию <code>nanocore-admin</code>; пусто = не менять, при смене мин. 6 симв.)
             <input type="password" id="wiz-new-pass" placeholder="минимум 6 символов" />
           </label>
           <label class="switch"><input type="checkbox" id="wiz-ids" checked /><span>Включить защиту от вторжений и DDoS (IPS)</span></label>

@@ -1,0 +1,26 @@
+#!/bin/sh
+# Factory reset helper for NanoCore OS (restores defaults without reflashing SD)
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "ERROR: run as root" >&2
+    exit 1
+fi
+
+echo "Resetting NanoCore OS to factory defaults..."
+mkdir -p /etc/r28s /var/lib/r28s
+if [ -f /etc/r28s/config.default.json ]; then
+    cp -f /etc/r28s/config.default.json /etc/r28s/config.json
+    chmod 0600 /etc/r28s/config.json
+fi
+rm -f /etc/r28s/auth.json /etc/r28s/vpn-client.json
+rm -f /etc/dnsmasq.d/99-adblock.conf /etc/dnsmasq.d/r28s-dnsbl.conf /etc/dnsmasq.d/r28s-ids-dbl.conf /etc/dnsmasq.d/vpn-adblock.conf
+rm -f /etc/wireguard/wg0.conf /etc/amnezia/amneziawg/awg0.conf /etc/openvpn/client.conf /etc/sing-box/config.json
+rm -rf /var/lib/r28s/ipblocklist /var/lib/r28s/geoblock /var/lib/r28s/dnsbl /var/lib/r28s/providers /var/lib/r28s/vpn-rules /var/lib/r28s/zapret
+
+[ -x /usr/local/sbin/r28s-netapply ] && /usr/local/sbin/r28s-netapply || true
+[ -x /usr/local/sbin/r28s-fwapply ] && /usr/local/sbin/r28s-fwapply || true
+[ -x /usr/local/sbin/r28s-zapretctl ] && /usr/local/sbin/r28s-zapretctl stop >/dev/null 2>&1 || true
+command -v rc-service >/dev/null 2>&1 && rc-service r28s-webui restart >/dev/null 2>&1 || true
+
+echo "NanoCore OS defaults restored. WebUI: http://192.168.10.1 (admin / nanocore-admin)"

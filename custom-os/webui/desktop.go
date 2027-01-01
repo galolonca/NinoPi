@@ -37,10 +37,11 @@ const (
 )
 
 var (
-	reTimezone    = regexp.MustCompile(`^[A-Za-z0-9_/+.-]{1,64}$`)
-	reUSBDevName  = regexp.MustCompile(`^(sd[a-z][0-9]{1,2}|nvme[0-9]n[0-9]p[0-9]+|mmcblk[0-9]p[0-9]+)$`)
-	reHexAccent   = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
-	reSlugNonWord = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
+	reTimezone      = regexp.MustCompile(`^[A-Za-z0-9_/+.-]{1,64}$`)
+	reUSBDevName    = regexp.MustCompile(`^(sd[a-z][0-9]{0,2}|nvme[0-9]n[0-9]p[0-9]+|mmcblk[0-9]p[0-9]+)$`)
+	reHexAccent     = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+	reSlugNonWord   = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
+	reWallpaperPath = regexp.MustCompile(`^(/api/desktop/wallpaper(\?[A-Za-z0-9_=&.-]*)?)?$`)
 
 	allowedTaskServices = map[string]bool{
 		"r28s-network":   true,
@@ -188,7 +189,11 @@ func normalizeDesktopMap(raw any) map[string]any {
 		out["icon_size"] = sz
 	}
 	if cw, ok := m["custom_wallpaper"].(string); ok {
-		out["custom_wallpaper"] = cw
+		if reWallpaperPath.MatchString(strings.TrimSpace(cw)) {
+			out["custom_wallpaper"] = strings.TrimSpace(cw)
+		} else {
+			out["custom_wallpaper"] = ""
+		}
 	}
 	if pos, ok := m["icons_pos"].(map[string]any); ok {
 		out["icons_pos"] = pos
@@ -316,20 +321,25 @@ func (s *Server) handleUIPrefsPost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Language       string `json:"language"`
-		UIMode         string `json:"ui_mode"`
-		Hostname       string `json:"hostname"`
-		Timezone       string `json:"timezone"`
-		WANMode        string `json:"wan_mode"`
-		WiFiEnabled    *bool  `json:"wifi_enabled"`
-		WiFiSSID       string `json:"wifi_ssid"`
-		WiFiPass       string `json:"wifi_pass"`
-		WiFiBand       string `json:"wifi_band"`
-		LANIP          string `json:"lan_ip"`
-		NewPassword    string `json:"new_password"`
-		IDSEnabled     *bool  `json:"ids_enabled"`
-		AdblockEnabled *bool  `json:"adblock_enabled"`
-		Skip           bool   `json:"skip"`
+		Language        string `json:"language"`
+		UIMode          string `json:"ui_mode"`
+		Hostname        string `json:"hostname"`
+		Timezone        string `json:"timezone"`
+		WANMode         string `json:"wan_mode"`
+		WANIP           string `json:"wan_ip"`
+		WANGW           string `json:"wan_gw"`
+		PPPoEUser       string `json:"pppoe_user"`
+		PPPoEPass       string `json:"pppoe_pass"`
+		WiFiEnabled     *bool  `json:"wifi_enabled"`
+		WiFiSSID        string `json:"wifi_ssid"`
+		WiFiPass        string `json:"wifi_pass"`
+		WiFiBand        string `json:"wifi_band"`
+		LANIP           string `json:"lan_ip"`
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+		IDSEnabled      *bool  `json:"ids_enabled"`
+		AdblockEnabled  *bool  `json:"adblock_enabled"`
+		Skip            bool   `json:"skip"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -396,6 +406,38 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 				needNet = true
 			}
 		}
+		if req.WANIP != "" {
+			if !isValidCIDRorIPv4(req.WANIP) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный IP WAN"})
+				return
+			}
+			cfg["wan_ip"] = strings.TrimSpace(req.WANIP)
+			needNet = true
+		}
+		if req.WANGW != "" {
+			if !isValidIPv4(req.WANGW) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный шлюз WAN"})
+				return
+			}
+			cfg["wan_gw"] = strings.TrimSpace(req.WANGW)
+			needNet = true
+		}
+		if req.PPPoEUser != "" {
+			if strings.ContainsAny(req.PPPoEUser, "\r\n") {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Недопустимые символы в логине PPPoE"})
+				return
+			}
+			cfg["pppoe_user"] = req.PPPoEUser
+			needNet = true
+		}
+		if req.PPPoEPass != "" {
+			if strings.ContainsAny(req.PPPoEPass, "\r\n") {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Недопустимые символы в пароле PPPoE"})
+				return
+			}
+			cfg["pppoe_pass"] = req.PPPoEPass
+			needNet = true
+		}
 		if req.LANIP != "" {
 			if !isValidIPv4(req.LANIP) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный IP LAN"})
@@ -415,8 +457,8 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.WiFiSSID != "" {
-			if len(req.WiFiSSID) > 32 {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "SSID не длиннее 32 символов"})
+			if len(req.WiFiSSID) > 32 || strings.ContainsAny(req.WiFiSSID, "\r\n") {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "SSID не длиннее 32 символов и без переносов строк"})
 				return
 			}
 			if prev, _ := cfg["wifi_ssid"].(string); prev != req.WiFiSSID {
@@ -425,8 +467,8 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.WiFiPass != "" {
-			if len(req.WiFiPass) < 8 || len(req.WiFiPass) > 63 {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Пароль Wi-Fi должен быть 8–63 символа"})
+			if len(req.WiFiPass) < 8 || len(req.WiFiPass) > 63 || strings.ContainsAny(req.WiFiPass, "\r\n") {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Пароль Wi-Fi должен быть 8–63 символа без переносов строк"})
 				return
 			}
 			if prev, _ := cfg["wifi_pass"].(string); prev != req.WiFiPass {
@@ -468,6 +510,16 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.NewPassword != "" {
+			alreadyDone, _ := cfg["setup_completed"].(bool)
+			if alreadyDone {
+				s.mu.Lock()
+				match := subtle.ConstantTimeCompare([]byte(hashPassword(s.auth.SaltHex, req.CurrentPassword)), []byte(s.auth.HashHex)) == 1
+				s.mu.Unlock()
+				if !match {
+					writeJSON(w, http.StatusForbidden, map[string]any{"error": "Для смены пароля укажите текущий пароль"})
+					return
+				}
+			}
 			if len(req.NewPassword) < 6 {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Новый пароль должен быть не короче 6 символов"})
 				return
@@ -499,6 +551,7 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 				Path:     "/",
 				HttpOnly: true,
 				SameSite: http.SameSiteLaxMode,
+				MaxAge:   int(sessionTTL.Seconds()),
 				Expires:  exp,
 			})
 		}
@@ -562,6 +615,11 @@ func (s *Server) handleWallpaperUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Файл обоев слишком большой (макс. 8 МБ)"})
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	f, header, err := r.FormFile("wallpaper")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Файл не передан"})
@@ -625,10 +683,19 @@ func cleanFSPath(raw string) (string, error) {
 
 func isProtectedSystemPath(p string) bool {
 	c := filepath.Clean(p)
-	if protectedSysPaths[c] {
+	if resolved, err := filepath.EvalSymlinks(c); err == nil {
+		c = filepath.Clean(resolved)
+	}
+	if protectedSysPaths[c] || c == filepath.Dir(c) {
 		return true
 	}
-	if c == filepath.Dir(c) {
+	for _, pref := range []string{"/bin", "/sbin", "/usr", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev"} {
+		if strings.HasPrefix(c, pref+"/") {
+			return true
+		}
+	}
+	switch c {
+	case "/etc/shadow", "/etc/passwd", "/etc/group", "/etc/fstab", "/etc/inittab", "/etc/r28s/auth.json":
 		return true
 	}
 	return false
@@ -730,6 +797,10 @@ func (s *Server) handleFSRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Это папка, а не файл"})
 		return
 	}
+	if !st.Mode().IsRegular() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Чтение спецфайлов запрещено"})
+		return
+	}
 	if st.Size() > maxFSReadBytes {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Файл слишком большой для текстового редактора (> 512 КБ)"})
 		return
@@ -765,10 +836,30 @@ func (s *Server) handleFSDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := filepath.Base(p)
+	ext := strings.ToLower(filepath.Ext(name))
 	disp := "attachment"
-	if r.URL.Query().Get("inline") == "1" {
-		disp = "inline"
+	safeInline := map[string]string{
+		".png":  "image/png",
+		".jpg":  "image/jpeg",
+		".jpeg": "image/jpeg",
+		".webp": "image/webp",
+		".gif":  "image/gif",
+		".pdf":  "application/pdf",
+		".txt":  "text/plain; charset=utf-8",
+		".log":  "text/plain; charset=utf-8",
+		".json": "text/plain; charset=utf-8",
+		".conf": "text/plain; charset=utf-8",
 	}
+	if r.URL.Query().Get("inline") == "1" {
+		if ct, ok := safeInline[ext]; ok {
+			disp = "inline"
+			w.Header().Set("Content-Type", ct)
+		}
+	}
+	if disp == "attachment" {
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": name}))
 	http.ServeFile(w, r, p)
 }
@@ -795,8 +886,12 @@ func (s *Server) handleFSWrite(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	perm := os.FileMode(0644)
+	if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+		perm = st.Mode().Perm()
+	}
 	tmp := p + ".r28s-tmp"
-	if err := os.WriteFile(tmp, []byte(req.Content), 0644); err != nil {
+	if err := os.WriteFile(tmp, []byte(req.Content), perm); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -931,6 +1026,10 @@ func (s *Server) handleFSCopy(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if from == to || strings.HasPrefix(to+"/", from+"/") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Нельзя копировать файл или папку саму в себя"})
+		return
+	}
 	if isProtectedSystemPath(to) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Защищённый системный путь"})
 		return
@@ -973,6 +1072,11 @@ func (s *Server) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Ошибка загрузки: " + err.Error()})
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	dir, err := cleanFSPath(r.FormValue("path"))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1077,6 +1181,29 @@ func (s *Server) handleFSUSBList(w http.ResponseWriter, r *http.Request) {
 	writeRawJSON(w, http.StatusOK, out)
 }
 
+func isRootDiskPartition(dev string) bool {
+	b, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && (fields[1] == "/" || fields[1] == "/boot") {
+			src := strings.TrimPrefix(fields[0], "/dev/")
+			if src == dev {
+				return true
+			}
+			// Also block sibling partitions on the same mmcblk disk as rootfs
+			if strings.HasPrefix(src, "mmcblk") && strings.HasPrefix(dev, "mmcblk") {
+				if idx := strings.IndexByte(src, 'p'); idx > 0 && strings.HasPrefix(dev, src[:idx]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) handleFSUSBAction(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Action string `json:"action"`
@@ -1087,8 +1214,8 @@ func (s *Server) handleFSUSBAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev := strings.TrimPrefix(strings.TrimSpace(req.Dev), "/dev/")
-	if !reUSBDevName.MatchString(dev) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Недопустимое имя устройства"})
+	if !reUSBDevName.MatchString(dev) || isRootDiskPartition(dev) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Недопустимое или системное устройство"})
 		return
 	}
 	devPath := "/dev/" + dev
@@ -1315,6 +1442,7 @@ func (ts *termSession) close() {
 	}
 	_ = ts.pty.Close()
 	if ts.cmd != nil && ts.cmd.Process != nil {
+		killProcessGroup(ts.cmd.Process.Pid)
 		_ = ts.cmd.Process.Kill()
 		_, _ = ts.cmd.Process.Wait()
 	}
@@ -1323,16 +1451,42 @@ func (ts *termSession) close() {
 type termManager struct {
 	mu       sync.Mutex
 	sessions map[string]*termSession
+	stopCh   chan struct{}
+	once     sync.Once
 }
 
 func newTermManager() *termManager {
-	tm := &termManager{sessions: make(map[string]*termSession)}
+	tm := &termManager{
+		sessions: make(map[string]*termSession),
+		stopCh:   make(chan struct{}),
+	}
 	go func() {
-		for range time.Tick(2 * time.Minute) {
-			tm.reapIdle(30 * time.Minute)
+		ticker := time.NewTicker(2 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-tm.stopCh:
+				return
+			case <-ticker.C:
+				tm.reapIdle(30 * time.Minute)
+			}
 		}
 	}()
 	return tm
+}
+
+func (tm *termManager) CloseAll() {
+	tm.once.Do(func() { close(tm.stopCh) })
+	var all []*termSession
+	tm.mu.Lock()
+	for id, ts := range tm.sessions {
+		all = append(all, ts)
+		delete(tm.sessions, id)
+	}
+	tm.mu.Unlock()
+	for _, ts := range all {
+		ts.close()
+	}
 }
 
 func (tm *termManager) reapIdle(maxIdle time.Duration) {

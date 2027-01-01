@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only 13-point verification of the produced R28S-OS disk image.
+# Read-only 13-point verification of the produced NanoCore OS disk image.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
@@ -26,7 +26,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== Verifying R28S-OS image: ${IMG} ==="
+echo "=== Verifying NanoCore OS image: ${IMG} ==="
 
 # 1. Partition layout check (p1 start >= 32768)
 PART_INFO="$(sfdisk -J "${IMG}" | python3 -c '
@@ -146,7 +146,7 @@ mnt_exists() {
     fi
 }
 MISSING_RC=""
-for l in etc/network/interfaces etc/docker/daemon.json etc/conf.d/docker etc/amnezia/amneziawg etc/init.d/r28s-docker-auto usr/local/sbin/r28s-docker-auto-loop usr/local/sbin/r28s-autologin usr/local/sbin/r28s-dockerctl usr/local/sbin/r28s-zapretctl usr/local/sbin/r28s-ifmap usr/local/sbin/r28s-udhcpc-script usr/lib/libbrotlienc.so.1 etc/runlevels/sysinit/sysfs etc/runlevels/sysinit/cgroups etc/runlevels/boot/localmount etc/runlevels/boot/networking etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/containerd etc/runlevels/default/docker etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-docker-auto etc/runlevels/default/r28s-vpn etc/runlevels/default/r28s-zapret etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd; do
+for l in etc/os-release etc/resolvconf.conf etc/periodic/hourly/r28s-logrotate etc/periodic/daily/r28s-maintenance usr/local/sbin/nanocore-factory-reset etc/network/interfaces etc/docker/daemon.json etc/conf.d/docker etc/amnezia/amneziawg etc/init.d/r28s-docker-auto usr/local/sbin/r28s-docker-auto-loop usr/local/sbin/r28s-autologin usr/local/sbin/r28s-dockerctl usr/local/sbin/r28s-zapretctl usr/local/sbin/r28s-ifmap usr/local/sbin/r28s-udhcpc-script usr/lib/libbrotlienc.so.1 etc/runlevels/sysinit/sysfs etc/runlevels/sysinit/cgroups etc/runlevels/boot/fsck etc/runlevels/boot/root etc/runlevels/boot/localmount etc/runlevels/boot/networking etc/runlevels/boot/r28s-zram etc/runlevels/boot/r28s-firstboot etc/runlevels/boot/r28s-network etc/runlevels/boot/r28s-firewall etc/runlevels/default/crond etc/runlevels/default/containerd etc/runlevels/default/docker etc/runlevels/default/r28s-webui etc/runlevels/default/r28s-docker-auto etc/runlevels/default/r28s-vpn etc/runlevels/default/r28s-zapret etc/runlevels/default/r28s-vpn-watch etc/runlevels/default/dnsmasq etc/runlevels/default/sshd etc/runlevels/shutdown/killprocs etc/runlevels/shutdown/mount-ro; do
     mnt_exists "${l}" || MISSING_RC="${MISSING_RC} ${l}"
 done
 [ -x "${MNT}/usr/local/sbin/r28s-autologin" ] || MISSING_RC="${MISSING_RC} r28s-autologin-not-exec"
@@ -154,7 +154,8 @@ done
 
 # 10. Overlay scripts are pure LF, executable, and free of known regressions
 BAD_SCRIPTS=""
-for f in "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*; do
+for f in "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-* "${MNT}/usr/local/sbin/"nanocore-* "${MNT}/etc/periodic/"*/*; do
+    [ -f "${f}" ] || continue
     [ -x "${f}" ] || BAD_SCRIPTS="${BAD_SCRIPTS} not-exec:$(basename "${f}")"
     if python3 -c 'import sys; sys.exit(1 if b"\r" in open(sys.argv[1],"rb").read() else 0)' "${f}"; then
         :
@@ -165,6 +166,21 @@ for f in "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*; do
         BAD_SCRIPTS="${BAD_SCRIPTS} busybox-mktemp-suffix:$(basename "${f}")"
     fi
 done
+if ! grep -q '"ip-forward-no-drop": true' "${MNT}/etc/docker/daemon.json" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} missing-ip-forward-no-drop"
+fi
+if grep -qE 'sort[^|]*\|[[:space:]]*head' "${MNT}/usr/local/sbin/r28s-adblock" "${MNT}/usr/local/sbin/r28s-secfeeds" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} pipefail-sort-head"
+fi
+if ! grep -q 'extra_started_commands="reload"' "${MNT}/etc/init.d/r28s-network" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} missing-reload-network"
+fi
+if ! grep -q 'extra_started_commands="reload"' "${MNT}/etc/init.d/r28s-firewall" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} missing-reload-firewall"
+fi
+if grep -q 'grep -qw docker' "${MNT}/usr/local/sbin/r28s-docker-auto-loop" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} grep-qw-docker-auto-loop"
+fi
 if grep -q 'wps_state=' "${MNT}/usr/local/sbin/r28s-netapply" 2>/dev/null; then
     BAD_SCRIPTS="${BAD_SCRIPTS} wps_state-in-netapply"
 fi
@@ -227,7 +243,7 @@ else
         [ "${BSZ}" -ge 104857600 ] || AND_ERR="${AND_ERR} bundle-too-small:${BSZ}"
         if command -v zstd >/dev/null 2>&1; then
             zstd -t "${BUNDLE_PATH}" >/dev/null 2>&1 || AND_ERR="${AND_ERR} bad-zstd"
-            MANIFEST="$(tar --zstd -xOf "${BUNDLE_PATH}" manifest.json 2>/dev/null || true)"
+            MANIFEST="$(tar --zstd -xOf "${BUNDLE_PATH}" manifest.json 2>/dev/null || tar --zstd -xOf "${BUNDLE_PATH}" ./manifest.json 2>/dev/null || true)"
             [[ "${MANIFEST}" == *"redroid/redroid:11.0.0-latest"* ]] || AND_ERR="${AND_ERR} missing-redroid-manifest"
         fi
         if [ -s "${BUNDLE_PATH}.sha256" ]; then

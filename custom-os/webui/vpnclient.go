@@ -721,21 +721,33 @@ func parseNodesFromText(text string) []VPNProfile {
 	return out
 }
 
+func isBlockedSubscriptionHost(host string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return strings.EqualFold(host, "localhost")
+	}
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+}
+
 func fetchSubscriptionNodes(rawURL string) ([]VPNProfile, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if strings.HasPrefix(strings.ToLower(rawURL), "happ://add/") {
 		rawURL = strings.TrimSpace(rawURL[len("happ://add/"):])
 	}
-	if p, err := parseVPNURI(rawURL, ""); err == nil {
-		return []VPNProfile{p}, nil
-	}
+	// Check HTTP/HTTPS subscription URLs FIRST before parseVPNURI (which treats http/https as a proxy)
 	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
+		if u, err := net.SplitHostPort(strings.TrimPrefix(strings.TrimPrefix(rawURL, "https://"), "http://")); err == nil && isBlockedSubscriptionHost(u) {
+			return nil, errors.New("subscription URL host is not allowed")
+		}
 		client := &http.Client{Timeout: 15 * time.Second}
 		req, err := http.NewRequest("GET", rawURL, nil)
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", "v2rayNG/1.8.23 sing-box/1.12")
+		if isBlockedSubscriptionHost(req.URL.Hostname()) {
+			return nil, errors.New("subscription URL host is not allowed")
+		}
+		req.Header.Set("User-Agent", "v2rayNG/1.8.23 sing-box/1.12 NanoCore/3.0")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -760,6 +772,9 @@ func fetchSubscriptionNodes(rawURL string) ([]VPNProfile, error) {
 			return nil, errors.New("no supported VPN nodes found in subscription")
 		}
 		return nodes, nil
+	}
+	if p, err := parseVPNURI(rawURL, ""); err == nil {
+		return []VPNProfile{p}, nil
 	}
 	if dec, err := decodeBase64Flexible(rawURL); err == nil {
 		nodes := parseNodesFromText(string(dec))
@@ -1438,8 +1453,8 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 		})
 	}
 
-	// Ad-filter allowlist before reject rules
-	if len(allowList) > 0 {
+	// Ad-filter allowlist before reject rules (respect route profile final outbound)
+	if len(allowList) > 0 && rp.Final != "direct" && rp.Final != "block" {
 		rules = append(rules, map[string]any{
 			"domain_suffix": allowList,
 			"action":        "route",
@@ -1536,15 +1551,27 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 	}
 
 	finalOut := rp.Final
-	if finalOut != "direct" {
+	if finalOut != "direct" && finalOut != "block" {
 		finalOut = "proxy"
+	}
+	routeFinal := finalOut
+	if finalOut == "block" {
+		rules = append(rules, map[string]any{"action": "reject"})
+		routeFinal = "direct"
+	}
+
+	dnsStrategy := st.DomainStrategy
+	switch dnsStrategy {
+	case "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only":
+	default:
+		dnsStrategy = "prefer_ipv4"
 	}
 
 	routeObj := map[string]any{
 		"auto_detect_interface":   st.AutoDetectIface,
 		"default_domain_resolver": "dns-direct",
 		"rules":                   rules,
-		"final":                   finalOut,
+		"final":                   routeFinal,
 	}
 	if len(ruleSets) > 0 {
 		routeObj["rule_set"] = ruleSets
@@ -1570,7 +1597,7 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 			},
 			"rules":             dnsRules,
 			"final":             "dns-remote",
-			"strategy":          "prefer_ipv4",
+			"strategy":          dnsStrategy,
 			"independent_cache": true,
 		},
 		"inbounds":  inbounds,
@@ -1605,7 +1632,24 @@ func (s *Server) connectVPNProfiles(st VPNClientStore, profiles []VPNProfile, ac
 	if err := os.MkdirAll("/etc/sing-box", 0700); err != nil {
 		return err
 	}
-	if err := os.WriteFile("/etc/sing-box/config.json", append(cfgBytes, '\n'), 0600); err != nil {
+	tmpSB, err := os.CreateTemp("/etc/sing-box", "config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpSBPath := tmpSB.Name()
+	if _, err := tmpSB.Write(append(cfgBytes, '\n')); err != nil {
+		_ = tmpSB.Close()
+		_ = os.Remove(tmpSBPath)
+		return err
+	}
+	_ = tmpSB.Chmod(0600)
+	_ = tmpSB.Sync()
+	if err := tmpSB.Close(); err != nil {
+		_ = os.Remove(tmpSBPath)
+		return err
+	}
+	if err := os.Rename(tmpSBPath, "/etc/sing-box/config.json"); err != nil {
+		_ = os.Remove(tmpSBPath)
 		return err
 	}
 	if out, err := runCmd(30*time.Second, "/usr/local/sbin/r28s-vpnctl", "singbox-start"); err != nil {
@@ -1640,7 +1684,22 @@ func (s *Server) hotReloadSingBoxIfRunning() {
 			targets = append(targets, p)
 		}
 		if len(targets) == 0 && len(st.Subscriptions) > 0 {
-			targets = append(targets, st.Subscriptions[0].Nodes...)
+			for _, sub := range st.Subscriptions {
+				targets = append(targets, sub.Nodes...)
+			}
+			sort.SliceStable(targets, func(i, j int) bool {
+				pi, pj := 99999, 99999
+				if targets[i].PingOK {
+					pi = targets[i].PingMS
+				}
+				if targets[j].PingOK {
+					pj = targets[j].PingMS
+				}
+				return pi < pj
+			})
+		}
+		if len(targets) > 12 {
+			targets = targets[:12]
 		}
 	} else {
 		for _, p := range st.ManualProfiles {
@@ -2261,7 +2320,7 @@ func (s *Server) handleVPNClientSettings(w http.ResponseWriter, r *http.Request)
 		settings.AWGEngine = "userspace"
 	}
 	if settings.TUNStack != "system" && settings.TUNStack != "gvisor" && settings.TUNStack != "mixed" {
-		settings.TUNStack = "mixed"
+		settings.TUNStack = "gvisor"
 	}
 	if settings.TUNMTU < 1200 || settings.TUNMTU > 9000 {
 		settings.TUNMTU = 1400
@@ -2463,6 +2522,34 @@ func (s *Server) handleVPNClientAdFilter(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+func validateZapretArgs(args string) error {
+	trimmed := strings.TrimSpace(args)
+	if trimmed == "" {
+		return errors.New("аргументы стратегии пусты")
+	}
+	if strings.ContainsAny(trimmed, ";|&`$><\r\n") {
+		return errors.New("аргументы стратегии содержат недопустимые символы оболочки")
+	}
+	for _, tok := range strings.Fields(trimmed) {
+		if strings.HasPrefix(tok, "--dpi-desync-fake-") {
+			parts := strings.SplitN(tok, "=", 2)
+			if len(parts) == 2 {
+				val := parts[1]
+				if strings.HasPrefix(val, "/") && (!strings.HasPrefix(val, "/usr/local/share/zapret/fake/") || strings.Contains(val, "..")) {
+					return errors.New("fake-файл должен находиться внутри /usr/local/share/zapret/fake/")
+				}
+				if strings.Contains(val, "..") {
+					return errors.New("недопустимый путь в аргументах стратегии")
+				}
+			}
+		}
+		if strings.HasPrefix(tok, "--hostlist") || strings.HasPrefix(tok, "--ipset") || strings.HasPrefix(tok, "--user=") || strings.HasPrefix(tok, "--daemon") || strings.HasPrefix(tok, "--pidfile") {
+			return errors.New("флаг " + tok + " управляется системой и запрещён в пользовательской стратегии")
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleVPNClientZapret(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Action   string         `json:"action"`
@@ -2555,6 +2642,11 @@ func (s *Server) handleVPNClientZapret(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "strategy name required"})
 			return
 		}
+		if err := validateZapretArgs(cs.Args); err != nil {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 		cs.ID = "custom-" + newProfileID()
 		st.Zapret.CustomStrategies = append(st.Zapret.CustomStrategies, cs)
 	case "strat-delete":
@@ -2624,21 +2716,7 @@ func (s *Server) handleLanguagePost(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	m := s.readConfigMap()
 	m["language"] = req.Language
-	if err := os.MkdirAll(filepath.Dir(s.cfgPath), 0700); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	pretty, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	tmp := s.cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, append(pretty, '\n'), 0600); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if err := os.Rename(tmp, s.cfgPath); err != nil {
+	if err := s.writeConfigMap(m); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}

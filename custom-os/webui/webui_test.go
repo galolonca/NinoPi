@@ -25,10 +25,10 @@ func TestValidationHelpers(t *testing.T) {
 	if !isValidIPv4("192.168.10.1") || isValidIPv4("999.1.1.1") || isValidIPv4("1.2.3.4;id") {
 		t.Fatal("isValidIPv4 check failed")
 	}
-	if !isValidCIDRorIPv4("10.0.0.2/24") || !isValidCIDRorIPv4("") || isValidCIDRorIPv4("bad/99") {
+	if !isValidCIDRorIPv4("10.0.0.2/24") || isValidCIDRorIPv4("") || isValidCIDRorIPv4("bad/99") || isValidCIDRorIPv4("2001:db8::/32") {
 		t.Fatal("isValidCIDRorIPv4 check failed")
 	}
-	if !reHostname.MatchString("r28s-router") || reHostname.MatchString("bad host;id") {
+	if !reHostname.MatchString("nanocore-router") || reHostname.MatchString("bad host;id") {
 		t.Fatal("reHostname check failed")
 	}
 	if !reMAC.MatchString("AA:BB:CC:DD:EE:FF") || reMAC.MatchString("ZZ:BB:CC:DD:EE:FF") {
@@ -210,7 +210,7 @@ func TestAuthAndStaticUI(t *testing.T) {
 	req = httptest.NewRequest("GET", "/", nil)
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("R28S-OS")) {
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("NanoCore OS")) {
 		t.Fatalf("expected embedded index.html, got code=%d len=%d", rec.Code, rec.Body.Len())
 	}
 
@@ -630,5 +630,54 @@ func TestCmdErrMsg(t *testing.T) {
 	}
 	if !foundPath {
 		t.Fatalf("expected /usr/local/sbin in PATH from childEnvWithHome(), got %v", env)
+	}
+}
+
+func TestAutobanRegexAndZapretArgsAndSubscriptions(t *testing.T) {
+	nftSample := `
+table inet r28s {
+    set autoban_v4 {
+        type ipv4_addr
+        flags dynamic,timeout
+        timeout 30m
+    }
+    set syn_meter {
+        type ipv4_addr
+        elements = { 198.51.100.77 timeout 10s }
+    }
+}`
+	if reAutobanSet.MatchString(nftSample) {
+		t.Fatalf("reAutobanSet must not cross into syn_meter")
+	}
+
+	if err := validateZapretArgs("--filter-tcp=443 --dpi-desync=multisplit --dpi-desync-fake-tls=/usr/local/share/zapret/fake/tls_clienthello_www_google_com.bin"); err != nil {
+		t.Fatalf("expected safe zapret args, got %v", err)
+	}
+	for _, bad := range []string{
+		"--dpi-desync-fake-tls=/etc/r28s/auth.json",
+		"--filter-tcp=443;id",
+		"--hostlist=/tmp/evil.txt",
+	} {
+		if err := validateZapretArgs(bad); err == nil {
+			t.Fatalf("expected zapret arg validation error for %q", bad)
+		}
+	}
+
+	subSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("vless://11111111-2222-3333-4444-555555555555@example.com:443?type=tcp&security=tls#SubNode\n"))
+	}))
+	defer subSrv.Close()
+	nodes, err := fetchSubscriptionNodes(subSrv.URL)
+	if err == nil || len(nodes) > 0 {
+		t.Fatalf("expected SSRF block on loopback subscription URL, got nodes=%+v err=%v", nodes, err)
+	}
+
+	d := normalizeDesktopMap(map[string]any{"custom_wallpaper": `") ; background: url("https://evil.example`})
+	if d["custom_wallpaper"] != "" {
+		t.Fatalf("expected unsafe custom_wallpaper stripped, got %q", d["custom_wallpaper"])
+	}
+	dOK := normalizeDesktopMap(map[string]any{"custom_wallpaper": "/api/desktop/wallpaper?t=12345"})
+	if dOK["custom_wallpaper"] != "/api/desktop/wallpaper?t=12345" {
+		t.Fatalf("expected valid custom_wallpaper kept, got %q", dOK["custom_wallpaper"])
 	}
 }

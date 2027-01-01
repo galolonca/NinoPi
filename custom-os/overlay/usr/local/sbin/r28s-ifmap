@@ -2,14 +2,14 @@
 # Deterministic NanoPi R28S Ethernet port mapper by kernel driver:
 #   WAN = r8169 (PCIe RTL8111H)
 #   LAN = rk_gmac-dwmac (SoC GMAC RTL8211F)
-# Matches physical enclosure labels and WebUI SVG diagram regardless of probe order.
+# Honors explicit swaps (e.g. wan_if=eth1, lan_if=eth0) when both interfaces exist.
 set -euo pipefail
 
 CFG="/etc/r28s/config.json"
 [ -f "${CFG}" ] || CFG="/etc/r28s/config.default.json"
 
-cfg_wan="$(jq -r '.wan_if // "eth0"' "${CFG}" 2>/dev/null || echo "eth0")"
-cfg_lan="$(jq -r '.lan_if // "eth1"' "${CFG}" 2>/dev/null || echo "eth1")"
+cfg_wan="$(jq -r '.wan_if // "auto"' "${CFG}" 2>/dev/null || echo "auto")"
+cfg_lan="$(jq -r '.lan_if // "auto"' "${CFG}" 2>/dev/null || echo "auto")"
 
 find_by_driver() {
     local want="$1" net drv
@@ -29,22 +29,28 @@ lan_if="${cfg_lan}"
 
 need_wan=0
 need_lan=0
-case "${cfg_wan}" in eth0|eth1|auto|"") need_wan=1 ;; esac
-case "${cfg_lan}" in eth0|eth1|auto|"") need_lan=1 ;; esac
+if [ -z "${cfg_wan}" ] || [ "${cfg_wan}" = "auto" ] || [ ! -d "/sys/class/net/${cfg_wan}" ]; then
+    need_wan=1
+fi
+if [ -z "${cfg_lan}" ] || [ "${cfg_lan}" = "auto" ] || [ ! -d "/sys/class/net/${cfg_lan}" ]; then
+    need_lan=1
+fi
 
 if [ "${need_wan}" -eq 1 ] || [ "${need_lan}" -eq 1 ]; then
     found_wan=""
     found_lan=""
-    for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    for _i in 1 2 3 4 5 6 7 8; do
         [ "${need_wan}" -eq 1 ] && [ -z "${found_wan}" ] && found_wan="$(find_by_driver "r8169" || true)"
         [ "${need_lan}" -eq 1 ] && [ -z "${found_lan}" ] && found_lan="$(find_by_driver "rk_gmac-dwmac" || true)"
         if { [ "${need_wan}" -eq 0 ] || [ -n "${found_wan}" ]; } && { [ "${need_lan}" -eq 0 ] || [ -n "${found_lan}" ]; }; then
             break
         fi
-        sleep 0.5
+        sleep 0.25
     done
     [ "${need_wan}" -eq 1 ] && [ -n "${found_wan}" ] && wan_if="${found_wan}"
     [ "${need_lan}" -eq 1 ] && [ -n "${found_lan}" ] && lan_if="${found_lan}"
+    if [ -z "${wan_if}" ] || [ "${wan_if}" = "auto" ]; then wan_if="eth0"; fi
+    if [ -z "${lan_if}" ] || [ "${lan_if}" = "auto" ]; then lan_if="eth1"; fi
     if [ "${wan_if}" = "${lan_if}" ]; then
         wan_if="eth0"
         lan_if="eth1"

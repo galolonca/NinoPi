@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -30,14 +31,31 @@ type ptyHandle interface {
 }
 
 type linuxPTY struct {
+	mu     sync.Mutex
+	closed bool
 	master *os.File
 }
 
 func (p *linuxPTY) Read(b []byte) (int, error)  { return p.master.Read(b) }
 func (p *linuxPTY) Write(b []byte) (int, error) { return p.master.Write(b) }
-func (p *linuxPTY) Close() error                { return p.master.Close() }
+func (p *linuxPTY) Close() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	f := p.master
+	p.mu.Unlock()
+	return f.Close()
+}
 
 func (p *linuxPTY) Resize(cols, rows uint16) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return os.ErrClosed
+	}
 	ws := winsize{Rows: rows, Cols: cols}
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, p.master.Fd(), ioctlTIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
 	if errno != 0 {
@@ -91,6 +109,12 @@ func startPTYCommand(cmd *exec.Cmd, cols, rows uint16) (ptyHandle, error) {
 	}
 	_ = slave.Close()
 	return lp, nil
+}
+
+func killProcessGroup(pid int) {
+	if pid > 1 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
 }
 
 func killProcessByPID(pid int, sigName string) error {

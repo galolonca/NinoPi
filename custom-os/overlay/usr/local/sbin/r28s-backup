@@ -1,32 +1,87 @@
 #!/usr/bin/env bash
-# Backup and restore R28S-OS configuration
+# Backup and restore NanoCore OS configuration (with safe tar entry validation)
 set -euo pipefail
 
 cmd="${1:-}"
 target="${2:-}"
+
+validate_tar() {
+    local archive="$1"
+    local listing
+    listing="$(tar -tvzf "${archive}")" || { echo "ERROR: invalid tar.gz archive" >&2; exit 1; }
+    local line ftype fpath
+    while IFS= read -r line; do
+        [ -n "${line}" ] || continue
+        ftype="${line:0:1}"
+        case "${ftype}" in
+            l|b|c|p|h)
+                echo "ERROR: archive contains forbidden entry type (${ftype})" >&2
+                exit 1
+                ;;
+        esac
+        fpath="$(printf '%s\n' "${line}" | awk '{sub(/^([^[:space:]]+[[:space:]]+){5}/, ""); print}')"
+        fpath="${fpath#./}"
+        [ -n "${fpath}" ] || continue
+        case "${fpath}" in
+            /*|*"../"*|".."|*"/..")
+                echo "ERROR: archive contains unsafe path: ${fpath}" >&2
+                exit 1
+                ;;
+        esac
+        case "${fpath}" in
+            etc/r28s/*|etc/r28s|etc/wireguard/*|etc/wireguard|etc/amnezia/*|etc/amnezia|\
+            etc/sing-box/*|etc/sing-box|etc/openvpn/*|etc/openvpn|etc/dnsmasq.d/*|etc/dnsmasq.d|\
+            etc/hostapd/*|etc/hostapd|etc/ssh/sshd_config|etc/timezone|\
+            var/lib/r28s/*|var/lib/r28s|root/Desktop/*|root/Desktop)
+                ;;
+            *)
+                echo "ERROR: archive contains disallowed path: ${fpath}" >&2
+                exit 1
+                ;;
+        esac
+    done <<< "${listing}"
+}
 
 case "${cmd}" in
     export)
         [ -n "${target}" ] || target="-"
         items=()
         for p in etc/r28s etc/wireguard etc/amnezia etc/sing-box etc/openvpn etc/dnsmasq.d etc/hostapd \
+            etc/ssh/sshd_config etc/timezone root/Desktop \
             var/lib/r28s/adblock.domains var/lib/r28s/ipblocklist var/lib/r28s/geoblock \
             var/lib/r28s/dnsbl var/lib/r28s/providers var/lib/r28s/vpn-rules var/lib/r28s/zapret; do
             [ -e "/${p}" ] && items+=("${p}")
         done
+        for wp in /var/lib/r28s/wallpaper.*; do
+            [ -e "${wp}" ] && items+=("${wp#/}")
+        done
+        if [ "${#items[@]}" -eq 0 ]; then
+            echo "ERROR: nothing to export" >&2
+            exit 1
+        fi
+        tar_args=( --exclude=etc/r28s/config.default.json --exclude=etc/r28s/oot-modules.txt )
         if [ "${target}" = "-" ]; then
-            tar -C / -czf - "${items[@]}"
+            tar -C / "${tar_args[@]}" -czf - "${items[@]}"
         else
-            tar -C / -czf "${target}" "${items[@]}"
+            tar -C / "${tar_args[@]}" -czf "${target}" "${items[@]}"
         fi
         ;;
     restore)
         [ -n "${target}" ] && [ -f "${target}" ] || { echo "Usage: $0 restore <backup.tar.gz>" >&2; exit 1; }
-        tar -C / -xzf "${target}"
+        validate_tar "${target}"
+        tar -C / --no-same-owner -xzf "${target}"
+        tz="$(jq -r '.timezone // empty' /etc/r28s/config.json 2>/dev/null || true)"
+        if [ -n "${tz}" ] && [ -f "/usr/share/zoneinfo/${tz}" ]; then
+            ln -sf "/usr/share/zoneinfo/${tz}" /etc/localtime 2>/dev/null || true
+            printf '%s\n' "${tz}" > /etc/timezone 2>/dev/null || true
+        fi
         /usr/local/sbin/r28s-netapply || true
         /usr/local/sbin/r28s-fwapply || true
         [ -x /usr/local/sbin/r28s-zapretctl ] && /usr/local/sbin/r28s-zapretctl apply >/dev/null 2>&1 || true
-        command -v rc-service >/dev/null 2>&1 && rc-service r28s-vpn-watch restart >/dev/null 2>&1 || true
+        if command -v rc-service >/dev/null 2>&1; then
+            rc-service r28s-vpn restart >/dev/null 2>&1 || true
+            rc-service r28s-vpn-watch restart >/dev/null 2>&1 || true
+        fi
         ;;
     *)
         echo "Usage: $0 {export [file|-]|restore <file>}" >&2

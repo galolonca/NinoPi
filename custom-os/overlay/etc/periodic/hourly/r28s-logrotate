@@ -1,0 +1,16 @@
+#!/bin/sh
+# Hourly copytruncate log rotation for NanoCore OS (prevents SD/eMMC exhaustion)
+MAX_BYTES=2097152
+
+for f in /var/log/r28s/*.log /var/log/r28s/*.err /var/log/docker.log /var/log/containerd.log; do
+    [ -f "${f}" ] || continue
+    sz="$(wc -c < "${f}" 2>/dev/null | tr -d ' ')"
+    case "${sz}" in
+        ''|*[!0-9]*) continue ;;
+    esac
+    if [ "${sz}" -gt "${MAX_BYTES}" ]; then
+        cp -f "${f}" "${f}.1" 2>/dev/null || true
+        : > "${f}" 2>/dev/null || true
+    fi
+done
+exit 0

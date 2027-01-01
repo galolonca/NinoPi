@@ -52,7 +52,12 @@ parse_ip_stream() {
         awk '
             /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+[[:space:]]+[0-9]+/ {
                 ip = $1; pfx = $3 + 0
-                if (pfx >= 8 && pfx <= 32 && ip !~ /^(0|127)\./) print ip "/" pfx
+                if (pfx >= 8 && pfx <= 32 && ip !~ /^(0|127)\./) {
+                    split(ip, o, ".")
+                    if (o[1] > 255 || o[2] > 255 || o[3] > 255 || o[4] > 255) next
+                    if (o[1] == 10 || (o[1] == 172 && o[2] >= 16 && o[2] <= 31) || (o[1] == 192 && o[2] == 168) || (o[1] == 100 && o[2] >= 64 && o[2] <= 127) || o[1] == 169 && o[2] == 254 || o[1] >= 224) next
+                    print ip "/" pfx
+                }
             }
         '
     else
@@ -63,7 +68,17 @@ parse_ip_stream() {
                 if (NF < 1) next
                 tok = $1
                 if (tok ~ /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/) {
-                    if (tok ~ /^(0|127)\./) next
+                    split(tok, parts, "/")
+                    ip = parts[1]
+                    pfx = (parts[2] == "" ? 32 : parts[2] + 0)
+                    if (pfx < 0 || pfx > 32) next
+                    split(ip, o, ".")
+                    if (o[1] > 255 || o[2] > 255 || o[3] > 255 || o[4] > 255) next
+                    if (o[1] == 0 || o[1] == 10 || o[1] == 127 || o[1] >= 224) next
+                    if (o[1] == 172 && o[2] >= 16 && o[2] <= 31) next
+                    if (o[1] == 192 && o[2] == 168) next
+                    if (o[1] == 100 && o[2] >= 64 && o[2] <= 127) next
+                    if (o[1] == 169 && o[2] == 254) next
                     print tok
                 }
             }
@@ -72,11 +87,12 @@ parse_ip_stream() {
 }
 
 write_nft_elements() {
-    local in_file="$1" out_file="$2"
+    local in_file="$1" out_file="$2" tmp_out
     if [ ! -s "${in_file}" ]; then
         : > "${out_file}"
         return 0
     fi
+    tmp_out="$(mktemp "${out_file}.XXXXXX")"
     awk '
         BEGIN { printf "elements = {\n" }
         {
@@ -84,18 +100,37 @@ write_nft_elements() {
             printf "    %s", $1
         }
         END { printf "\n}\n" }
-    ' "${in_file}" > "${out_file}"
+    ' "${in_file}" > "${tmp_out}"
+    chmod 0644 "${tmp_out}" 2>/dev/null || true
+    mv -f "${tmp_out}" "${out_file}"
+}
+
+write_meta_atomic() {
+    local out_file="$1" content="$2" tmp_m
+    tmp_m="$(mktemp "${out_file}.XXXXXX")"
+    printf '%s\n' "${content}" > "${tmp_m}"
+    chmod 0644 "${tmp_m}" 2>/dev/null || true
+    mv -f "${tmp_m}" "${out_file}"
+}
+
+valid_json_or_default() {
+    local f="$1" def="$2" raw=""
+    if [ -s "${f}" ]; then
+        raw="$(cat "${f}" 2>/dev/null || true)"
+        if [ -n "${raw}" ] && printf '%s' "${raw}" | jq -e . >/dev/null 2>&1; then
+            printf '%s' "${raw}"
+            return 0
+        fi
+    fi
+    printf '%s' "${def}"
 }
 
 cmd_status() {
-    local ipbl_meta='{"entries":0,"updated":"","counts":{}}'
-    local geo_meta='{"entries":0,"updated":"","counts":{}}'
-    local dnsbl_meta='{"domains":0,"updated":"","counts":{}}'
-    local prov_meta='{"rules":0,"ips":0,"domains":0,"updated":"","per_provider":{}}'
-    [ -s "${IPBL_DIR}/meta.json" ] && ipbl_meta="$(cat "${IPBL_DIR}/meta.json" 2>/dev/null || echo "${ipbl_meta}")"
-    [ -s "${GEO_DIR}/meta.json" ] && geo_meta="$(cat "${GEO_DIR}/meta.json" 2>/dev/null || echo "${geo_meta}")"
-    [ -s "${DNSBL_DIR}/meta.json" ] && dnsbl_meta="$(cat "${DNSBL_DIR}/meta.json" 2>/dev/null || echo "${dnsbl_meta}")"
-    [ -s "${PROV_DIR}/meta.json" ] && prov_meta="$(cat "${PROV_DIR}/meta.json" 2>/dev/null || echo "${prov_meta}")"
+    local ipbl_meta geo_meta dnsbl_meta prov_meta
+    ipbl_meta="$(valid_json_or_default "${IPBL_DIR}/meta.json" '{"entries":0,"updated":"","counts":{}}')"
+    geo_meta="$(valid_json_or_default "${GEO_DIR}/meta.json" '{"entries":0,"updated":"","counts":{}}')"
+    dnsbl_meta="$(valid_json_or_default "${DNSBL_DIR}/meta.json" '{"domains":0,"updated":"","counts":{}}')"
+    prov_meta="$(valid_json_or_default "${PROV_DIR}/meta.json" '{"rules":0,"ips":0,"domains":0,"updated":"","per_provider":{}}')"
     jq -n \
         --argjson ipblocklist "${ipbl_meta}" \
         --argjson geoblock "${geo_meta}" \
@@ -105,10 +140,12 @@ cmd_status() {
 }
 
 cmd_update_ipbl() {
-    local tmp_all tmp_one counts_json="" cfirst=1 failed=0
+    local tmp_all tmp_one tmp_sorted dedup counts_json="" cfirst=1 failed=0
     tmp_all="$(mktemp)"
     tmp_one="$(mktemp)"
-    trap 'rm -f "${tmp_all}" "${tmp_one}"' RETURN
+    tmp_sorted="$(mktemp)"
+    dedup="$(mktemp)"
+    trap 'rm -f "${tmp_all}" "${tmp_one}" "${tmp_sorted}" "${dedup}"' RETURN
 
     while IFS= read -r key; do
         [ -n "${key}" ] || continue
@@ -116,7 +153,7 @@ cmd_update_ipbl() {
         url="$(ipbl_url "${key}")"
         [ -n "${url}" ] || continue
         : > "${tmp_one}"
-        if curl -fsSL --max-time 25 -A "R28S-OS/2.0" "${url}" 2>/dev/null | parse_ip_stream "${key}" > "${tmp_one}"; then
+        if curl -fsSL --max-time 25 -A "NanoCore-OS/3.0" "${url}" 2>/dev/null | parse_ip_stream "${key}" > "${tmp_one}"; then
             cnt="$(wc -l < "${tmp_one}" | tr -d ' ')"
             cat "${tmp_one}" >> "${tmp_all}"
         else
@@ -134,7 +171,7 @@ cmd_update_ipbl() {
         esac
         local ccnt=0
         : > "${tmp_one}"
-        if curl -fsSL --max-time 25 -A "R28S-OS/2.0" "${curl_url}" 2>/dev/null | parse_ip_stream "${cid}" > "${tmp_one}"; then
+        if curl -fsSL --max-time 25 -A "NanoCore-OS/3.0" "${curl_url}" 2>/dev/null | parse_ip_stream "${cid}" > "${tmp_one}"; then
             ccnt="$(wc -l < "${tmp_one}" | tr -d ' ')"
             cat "${tmp_one}" >> "${tmp_all}"
         else
@@ -149,33 +186,31 @@ cmd_update_ipbl() {
         counts_obj="$(printf '%b' "${counts_json}" | jq -sc 'add // {}' 2>/dev/null || echo '{}')"
     fi
 
-    local dedup
-    dedup="$(mktemp)"
     if [ -s "${tmp_all}" ]; then
-        sort -u "${tmp_all}" | head -n 25000 > "${dedup}"
+        sort -u "${tmp_all}" > "${tmp_sorted}"
+        head -n 25000 "${tmp_sorted}" > "${dedup}"
     else
         : > "${dedup}"
     fi
     local total
     total="$(wc -l < "${dedup}" | tr -d ' ')"
-    if [ "${total}" -eq 0 ] && [ "${failed}" -gt 0 ] && [ -s "${IPBL_DIR}/elements.nft" ]; then
-        echo "WARN: All IP blocklist downloads failed; preserving previous elements.nft" >&2
-        rm -f "${dedup}"
+    if [ "${total}" -eq 0 ] && [ -s "${IPBL_DIR}/elements.nft" ]; then
+        echo "WARN: IP blocklist update returned 0 entries; preserving previous elements.nft" >&2
         return 0
     fi
     write_nft_elements "${dedup}" "${IPBL_DIR}/elements.nft"
-    rm -f "${dedup}"
 
-    local now
+    local now meta_json
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    jq -n \
+    meta_json="$(jq -n \
         --argjson entries "${total}" \
         --arg updated "${now}" \
         --argjson failed "${failed}" \
         --argjson counts "${counts_obj}" \
-        '{entries:$entries,updated:$updated,failed:$failed,counts:$counts}' > "${IPBL_DIR}/meta.json"
+        '{entries:$entries,updated:$updated,failed:$failed,counts:$counts}')"
+    write_meta_atomic "${IPBL_DIR}/meta.json" "${meta_json}"
 
-    /usr/local/sbin/r28s-fwapply || true
+    [ "${SKIP_FWAPPLY:-0}" = "1" ] || /usr/local/sbin/r28s-fwapply || true
     echo "IP Blocklists updated: ${total} entries (failed=${failed})"
 }
 
@@ -207,33 +242,35 @@ cmd_update_geo() {
         counts_obj="$(printf '%b' "${counts_json}" | jq -sc 'add // {}' 2>/dev/null || echo '{}')"
     fi
 
-    local dedup
+    local dedup tmp_sorted
     dedup="$(mktemp)"
+    tmp_sorted="$(mktemp)"
+    trap 'rm -f "${tmp_all}" "${tmp_one}" "${tmp_sorted}" "${dedup}"' RETURN
     if [ -s "${tmp_all}" ]; then
-        sort -u "${tmp_all}" | head -n 40000 > "${dedup}"
+        sort -u "${tmp_all}" > "${tmp_sorted}"
+        head -n 40000 "${tmp_sorted}" > "${dedup}"
     else
         : > "${dedup}"
     fi
     local total
     total="$(wc -l < "${dedup}" | tr -d ' ')"
-    if [ "${total}" -eq 0 ] && [ "${failed}" -gt 0 ] && [ -s "${GEO_DIR}/elements.nft" ]; then
-        echo "WARN: All GeoIP downloads failed; preserving previous elements.nft" >&2
-        rm -f "${dedup}"
+    if [ "${total}" -eq 0 ] && [ -s "${GEO_DIR}/elements.nft" ]; then
+        echo "WARN: GeoIP update returned 0 entries; preserving previous elements.nft" >&2
         return 0
     fi
     write_nft_elements "${dedup}" "${GEO_DIR}/elements.nft"
-    rm -f "${dedup}"
 
-    local now
+    local now meta_json
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    jq -n \
+    meta_json="$(jq -n \
         --argjson entries "${total}" \
         --arg updated "${now}" \
         --argjson failed "${failed}" \
         --argjson counts "${counts_obj}" \
-        '{entries:$entries,updated:$updated,failed:$failed,counts:$counts}' > "${GEO_DIR}/meta.json"
+        '{entries:$entries,updated:$updated,failed:$failed,counts:$counts}')"
+    write_meta_atomic "${GEO_DIR}/meta.json" "${meta_json}"
 
-    /usr/local/sbin/r28s-fwapply || true
+    [ "${SKIP_FWAPPLY:-0}" = "1" ] || /usr/local/sbin/r28s-fwapply || true
     echo "GeoIP Location Block updated: ${total} CIDRs (failed=${failed})"
 }
 
@@ -246,7 +283,7 @@ cmd_update_dnsbl() {
 
     if [ "${en}" != "true" ]; then
         rm -f "${out_conf}"
-        jq -n --arg updated "${now}" '{domains:0,updated:$updated,failed:0,counts:{}}' > "${DNSBL_DIR}/meta.json"
+        write_meta_atomic "${DNSBL_DIR}/meta.json" "$(jq -n --arg updated "${now}" '{domains:0,updated:$updated,failed:0,counts:{}}')"
         rc-service dnsmasq restart >/dev/null 2>&1 || true
         echo "DNSBL disabled and cleared"
         return 0
@@ -291,28 +328,28 @@ cmd_update_dnsbl() {
         counts_obj="$(printf '%b' "${counts_json}" | jq -sc 'add // {}' 2>/dev/null || echo '{}')"
     fi
 
-    local dedup tmp_conf
+    local dedup tmp_sorted tmp_conf prev_bak=""
     dedup="$(mktemp)"
+    tmp_sorted="$(mktemp)"
     tmp_conf="$(mktemp)"
+    trap 'rm -f "${tmp_all}" "${tmp_one}" "${tmp_sorted}" "${dedup}" "${tmp_conf}" ${prev_bak:+"${prev_bak}"}' RETURN
     if [ -s "${tmp_all}" ]; then
-        sort -u "${tmp_all}" | head -n 25000 > "${dedup}"
+        sort -u "${tmp_all}" > "${tmp_sorted}"
+        head -n 25000 "${tmp_sorted}" > "${dedup}"
     else
         : > "${dedup}"
     fi
     local total
     total="$(wc -l < "${dedup}" | tr -d ' ')"
-    if [ "${total}" -eq 0 ] && [ "${failed}" -gt 0 ] && [ -s "${out_conf}" ]; then
-        echo "WARN: All DNSBL downloads failed; preserving previous ${out_conf}" >&2
-        rm -f "${dedup}" "${tmp_conf}"
+    if [ "${total}" -eq 0 ] && [ -s "${out_conf}" ]; then
+        echo "WARN: DNSBL update returned 0 domains; preserving previous ${out_conf}" >&2
         return 0
     fi
     {
         echo "# Generated by r28s-secfeeds (IPFire DNSBL categories)"
         awk '{ printf "address=/%s/\n", $1 }' "${dedup}"
     } > "${tmp_conf}"
-    rm -f "${dedup}"
 
-    local prev_bak=""
     if [ -f "${out_conf}" ]; then
         prev_bak="$(mktemp)"
         cp -f "${out_conf}" "${prev_bak}"
@@ -320,18 +357,19 @@ cmd_update_dnsbl() {
     mv -f "${tmp_conf}" "${out_conf}"
     if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/dev/null 2>&1; then
         echo "WARN: dnsmasq --test failed for DNSBL; rolling back" >&2
-        if [ -n "${prev_bak}" ]; then mv -f "${prev_bak}" "${out_conf}"; else rm -f "${out_conf}"; fi
-        total=0
+        if [ -n "${prev_bak}" ]; then mv -f "${prev_bak}" "${out_conf}"; prev_bak=""; else rm -f "${out_conf}"; fi
+        return 1
     fi
-    [ -n "${prev_bak}" ] && rm -f "${prev_bak}"
     rc-service dnsmasq restart >/dev/null 2>&1 || true
 
-    jq -n \
+    local meta_json
+    meta_json="$(jq -n \
         --argjson domains "${total}" \
         --arg updated "${now}" \
         --argjson failed "${failed}" \
         --argjson counts "${counts_obj}" \
-        '{domains:$domains,updated:$updated,failed:$failed,counts:$counts}' > "${DNSBL_DIR}/meta.json"
+        '{domains:$domains,updated:$updated,failed:$failed,counts:$counts}')"
+    write_meta_atomic "${DNSBL_DIR}/meta.json" "${meta_json}"
     echo "DNSBL updated: ${total} domains (failed=${failed})"
 }
 
@@ -413,7 +451,7 @@ extract_public_ips_from_text() {
 
 extract_domains_from_rules() {
     awk '
-        /^[[:space:]]*(drop|reject)[[:space:]]/ && ($0 ~ /dns\.query|tls\.sni/) {
+        /^[[:space:]]*(alert|drop|reject)[[:space:]]/ && ($0 ~ /dns\.query|tls\.sni/) {
             line = $0
             while (match(line, /content:"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"/)) {
                 tok = substr(line, RSTART + 9, RLENGTH - 10)
@@ -428,12 +466,16 @@ extract_domains_from_rules() {
 }
 
 cmd_update_providers() {
-    local work_dir tmp_block tmp_mon tmp_dom per_json="" pfirst=1 failed=0 total_rules=0
+    local work_dir tmp_block tmp_mon tmp_dom tmp_sorted dedup_b dedup_m dedup_d tmp_conf="" prev_dbl="" per_json="" pfirst=1 failed=0 total_rules=0
     work_dir="$(mktemp -d)"
     tmp_block="$(mktemp)"
     tmp_mon="$(mktemp)"
     tmp_dom="$(mktemp)"
-    trap 'rm -rf "${work_dir}" "${tmp_block}" "${tmp_mon}" "${tmp_dom}"' RETURN
+    tmp_sorted="$(mktemp)"
+    dedup_b="$(mktemp)"
+    dedup_m="$(mktemp)"
+    dedup_d="$(mktemp)"
+    trap 'rm -rf "${work_dir}" "${tmp_block}" "${tmp_mon}" "${tmp_dom}" "${tmp_sorted}" "${dedup_b}" "${dedup_m}" "${dedup_d}" ${tmp_conf:+"${tmp_conf}"} ${prev_dbl:+"${prev_dbl}"}' RETURN
 
     while IFS=$'\t' read -r pid mon_only sub_code; do
         [ -n "${pid}" ] || continue
@@ -457,21 +499,28 @@ cmd_update_providers() {
             : > "${p_ips}"
             : > "${p_doms}"
             if [ "${ptype}" = "archive" ]; then
-                tar -xzf "${dl_file}" -C "${pdir}" 2>/dev/null || true
-                find "${pdir}" -type f -name '*.rules' -print0 | while IFS= read -r -d '' rf; do
-                    grep -cE '^[[:space:]]*(alert|drop|reject)[[:space:]]' "${rf}" 2>/dev/null || true
-                done > "${pdir}/rcounts.txt"
-                r_cnt="$(awk '{s+=$1} END{print s+0}' "${pdir}/rcounts.txt")"
-                find "${pdir}" -type f -name '*.rules' -exec cat {} + 2>/dev/null | awk '/^[[:space:]]*(alert|drop|reject)[[:space:]]/' > "${pdir}/active.rules" || true
-                if [ -s "${pdir}/active.rules" ]; then
-                    extract_public_ips_from_text < "${pdir}/active.rules" | sort -u > "${p_ips}" || true
-                    extract_domains_from_rules < "${pdir}/active.rules" | sort -u > "${p_doms}" || true
+                if tar -tzf "${dl_file}" 2>/dev/null | grep -qE '^/|\.\./|^\.\.$'; then
+                    failed=$((failed + 1))
+                    status="unsafe_archive"
+                else
+                    tar -xzf "${dl_file}" -C "${pdir}" 2>/dev/null || true
+                    find "${pdir}" -type f -name '*.rules' -print0 | while IFS= read -r -d '' rf; do
+                        grep -cE '^[[:space:]]*(alert|drop|reject)[[:space:]]' "${rf}" 2>/dev/null || true
+                    done > "${pdir}/rcounts.txt"
+                    r_cnt="$(awk '{s+=$1} END{print s+0}' "${pdir}/rcounts.txt")"
+                    find "${pdir}" -type f -name '*.rules' -exec cat {} + 2>/dev/null | awk '/^[[:space:]]*(alert|drop|reject)[[:space:]]/' > "${pdir}/active.rules" || true
+                    if [ -s "${pdir}/active.rules" ]; then
+                        extract_public_ips_from_text < "${pdir}/active.rules" | sort -u > "${p_ips}" || true
+                        extract_domains_from_rules < "${pdir}/active.rules" | sort -u > "${p_doms}" || true
+                    fi
                 fi
             elif [ "${ptype}" = "csv" ]; then
-                r_cnt="$(grep -cvE '^[[:space:]]*(#|$)' "${dl_file}" 2>/dev/null || echo 0)"
+                r_cnt="$(grep -cvE '^[[:space:]]*(#|$)' "${dl_file}" 2>/dev/null || true)"
+                r_cnt="${r_cnt:-0}"
                 extract_public_ips_from_text < "${dl_file}" | sort -u > "${p_ips}" || true
             else
-                r_cnt="$(grep -cE '^[[:space:]]*(alert|drop|reject)[[:space:]]' "${dl_file}" 2>/dev/null || echo 0)"
+                r_cnt="$(grep -cE '^[[:space:]]*(alert|drop|reject)[[:space:]]' "${dl_file}" 2>/dev/null || true)"
+                r_cnt="${r_cnt:-0}"
                 awk '/^[[:space:]]*(alert|drop|reject)[[:space:]]/' "${dl_file}" > "${pdir}/active.rules" || true
                 if [ -s "${pdir}/active.rules" ]; then
                     extract_public_ips_from_text < "${pdir}/active.rules" | sort -u > "${p_ips}" || true
@@ -503,13 +552,25 @@ cmd_update_providers() {
         per_obj="$(printf '%b' "${per_json}" | jq -sc 'add // {}' 2>/dev/null || echo '{}')"
     fi
 
-    local dedup_b dedup_m dedup_d total_ips=0 mon_ips=0 total_doms=0
-    dedup_b="$(mktemp)"
-    dedup_m="$(mktemp)"
-    dedup_d="$(mktemp)"
-    [ -s "${tmp_block}" ] && sort -u "${tmp_block}" | head -n 20000 > "${dedup_b}" || : > "${dedup_b}"
-    [ -s "${tmp_mon}" ] && sort -u "${tmp_mon}" | head -n 10000 > "${dedup_m}" || : > "${dedup_m}"
-    [ -s "${tmp_dom}" ] && sort -u "${tmp_dom}" | head -n 20000 > "${dedup_d}" || : > "${dedup_d}"
+    local total_ips=0 mon_ips=0 total_doms=0
+    if [ -s "${tmp_block}" ]; then
+        sort -u "${tmp_block}" > "${tmp_sorted}"
+        head -n 20000 "${tmp_sorted}" > "${dedup_b}"
+    else
+        : > "${dedup_b}"
+    fi
+    if [ -s "${tmp_mon}" ]; then
+        sort -u "${tmp_mon}" > "${tmp_sorted}"
+        head -n 10000 "${tmp_sorted}" > "${dedup_m}"
+    else
+        : > "${dedup_m}"
+    fi
+    if [ -s "${tmp_dom}" ]; then
+        sort -u "${tmp_dom}" > "${tmp_sorted}"
+        head -n 20000 "${tmp_sorted}" > "${dedup_d}"
+    else
+        : > "${dedup_d}"
+    fi
 
     total_ips="$(wc -l < "${dedup_b}" | tr -d ' ')"
     mon_ips="$(wc -l < "${dedup_m}" | tr -d ' ')"
@@ -518,7 +579,6 @@ cmd_update_providers() {
     if [ "${total_ips}" -eq 0 ] && [ "${mon_ips}" -eq 0 ] && [ "${total_doms}" -eq 0 ] && [ "${failed}" -gt 0 ]; then
         if [ -s "${PROV_DIR}/block_elements.nft" ] || [ -s "${PROV_DIR}/monitor_elements.nft" ]; then
             echo "WARN: All IDS provider downloads failed; preserving previous provider files" >&2
-            rm -f "${dedup_b}" "${dedup_m}" "${dedup_d}"
             return 0
         fi
     fi
@@ -528,15 +588,20 @@ cmd_update_providers() {
 
     local out_dbl="/etc/dnsmasq.d/r28s-ids-dbl.conf"
     if [ "${total_doms}" -gt 0 ]; then
-        local tmp_conf
         tmp_conf="$(mktemp)"
         {
             echo "# Generated by r28s-secfeeds (IPFire IDS/IPS providers DBL)"
             awk '{ printf "address=/%s/\n", $1 }' "${dedup_d}"
         } > "${tmp_conf}"
+        if [ -f "${out_dbl}" ]; then
+            prev_dbl="$(mktemp)"
+            cp -f "${out_dbl}" "${prev_dbl}"
+        fi
         mv -f "${tmp_conf}" "${out_dbl}"
+        tmp_conf=""
         if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/dev/null 2>&1; then
-            rm -f "${out_dbl}"
+            if [ -n "${prev_dbl}" ]; then mv -f "${prev_dbl}" "${out_dbl}"; prev_dbl=""; else rm -f "${out_dbl}"; fi
+            echo "WARN: dnsmasq --test failed for provider DBL; rolled back" >&2
             total_doms=0
         fi
         rc-service dnsmasq restart >/dev/null 2>&1 || true
@@ -546,20 +611,20 @@ cmd_update_providers() {
             rc-service dnsmasq restart >/dev/null 2>&1 || true
         fi
     fi
-    rm -f "${dedup_b}" "${dedup_m}" "${dedup_d}"
 
-    local now
+    local now meta_json
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    jq -n \
+    meta_json="$(jq -n \
         --argjson rules "${total_rules}" \
         --argjson ips "$(( total_ips + mon_ips ))" \
         --argjson domains "${total_doms}" \
         --arg updated "${now}" \
         --argjson failed "${failed}" \
         --argjson per_provider "${per_obj}" \
-        '{rules:$rules,ips:$ips,domains:$domains,updated:$updated,failed:$failed,per_provider:$per_provider}' > "${PROV_DIR}/meta.json"
+        '{rules:$rules,ips:$ips,domains:$domains,updated:$updated,failed:$failed,per_provider:$per_provider}')"
+    write_meta_atomic "${PROV_DIR}/meta.json" "${meta_json}"
 
-    /usr/local/sbin/r28s-fwapply || true
+    [ "${SKIP_FWAPPLY:-0}" = "1" ] || /usr/local/sbin/r28s-fwapply || true
     echo "IDS/IPS providers updated: ${total_rules} rules, $(( total_ips + mon_ips )) IPs, ${total_doms} domains (failed=${failed})"
 }
 
@@ -570,10 +635,17 @@ case "${CMD}" in
     update-dnsbl)     cmd_update_dnsbl ;;
     update-providers) cmd_update_providers ;;
     update-all)
-        cmd_update_providers
-        cmd_update_ipbl
-        cmd_update_geo
-        cmd_update_dnsbl
+        SKIP_FWAPPLY=1 cmd_update_providers
+        if [ "$(jq -r 'if .security.ipblocklist_enabled == true then "true" else "false" end' "${CFG}" 2>/dev/null || echo false)" = "true" ]; then
+            SKIP_FWAPPLY=1 cmd_update_ipbl
+        fi
+        if [ "$(jq -r 'if .security.geoblock_enabled == true then "true" else "false" end' "${CFG}" 2>/dev/null || echo false)" = "true" ]; then
+            SKIP_FWAPPLY=1 cmd_update_geo
+        fi
+        if [ "$(jq -r 'if .security.dnsbl_enabled == true then "true" else "false" end' "${CFG}" 2>/dev/null || echo false)" = "true" ]; then
+            cmd_update_dnsbl
+        fi
+        /usr/local/sbin/r28s-fwapply || true
         ;;
     *)
         echo "Usage: $0 {status|update-providers|update-ipbl|update-geo|update-dnsbl|update-all}" >&2

@@ -26,11 +26,13 @@ import (
 //go:embed ui/*
 var embeddedUI embed.FS
 
+var appVersion = "3.0.0"
+
 const (
 	sessionCookieName = "r28s_session"
 	sessionTTL        = 24 * time.Hour
 	defaultUser       = "admin"
-	defaultPass       = "r28s-admin"
+	defaultPass       = "nanocore-admin"
 )
 
 type AuthStore struct {
@@ -44,6 +46,7 @@ type Server struct {
 	cfgPath  string
 	authPath string
 	mu       sync.Mutex
+	cfgMu    sync.Mutex
 	auth     AuthStore
 	lg       *loginGuard
 	termMgr  *termManager
@@ -73,6 +76,11 @@ func loadOrInitAuth(path string) (AuthStore, error) {
 		if json.Unmarshal(data, &a) == nil && a.Username != "" && a.SaltHex != "" && a.HashHex != "" && a.Secret != "" {
 			return a, nil
 		}
+		if len(strings.TrimSpace(string(data))) > 0 {
+			return AuthStore{}, os.ErrInvalid
+		}
+	} else if !os.IsNotExist(err) {
+		return AuthStore{}, err
 	}
 	salt, err := randomHex(16)
 	if err != nil {
@@ -102,16 +110,46 @@ func saveAuth(path string, a AuthStore) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "auth-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	_ = tmp.Chmod(0600)
+	_ = tmp.Sync()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func (s *Server) reloadAuth() error {
+	a, err := loadOrInitAuth(s.authPath)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.auth = a
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *Server) signToken(username string, expUnix int64) string {
+	s.mu.Lock()
+	secret := s.auth.Secret
+	s.mu.Unlock()
 	payload := username + "." + strconv.FormatInt(expUnix, 10)
-	mac := hmac.New(sha256.New, []byte(s.auth.Secret))
+	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(payload))
 	return payload + "." + hex.EncodeToString(mac.Sum(nil))
 }
@@ -147,10 +185,26 @@ func (s *Server) isAuthed(r *http.Request) bool {
 	return s.verifyToken(c.Value)
 }
 
+func sameOriginRequest(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	origin = strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
+	if idx := strings.IndexByte(origin, '/'); idx >= 0 {
+		origin = origin[:idx]
+	}
+	return strings.EqualFold(origin, r.Host)
+}
+
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.isAuthed(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOriginRequest(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin request blocked"})
 			return
 		}
 		next(w, r)
@@ -290,6 +344,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "same-origin")
+	if !strings.HasPrefix(r.URL.Path, "/api/") && (r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html")) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'")
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -317,12 +374,13 @@ func main() {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-stop
+		srv.termMgr.CloseAll()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(ctx)
 	}()
 
-	log.Printf("r28s-webui listening on %s (config=%s)", *listenAddr, *cfgPath)
+	log.Printf("NanoCore OS WebUI v%s listening on %s (config=%s)", appVersion, *listenAddr, *cfgPath)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server error: %v", err)
 	}

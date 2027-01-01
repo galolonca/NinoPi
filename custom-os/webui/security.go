@@ -20,7 +20,7 @@ const securityLogPath = "/var/log/r28s/security.log"
 
 var (
 	reSecCounter = regexp.MustCompile(`packets\s+(\d+).*?comment\s+"(sec_[a-z_]+)"`)
-	reAutobanSet = regexp.MustCompile(`set\s+autoban_v4\s*\{[\s\S]*?elements\s*=\s*\{([\s\S]*?)\}`)
+	reAutobanSet = regexp.MustCompile(`set\s+autoban_v4\s*\{[^{}]*?elements\s*=\s*\{([^}]*)\}`)
 	reIPv4Token  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	reCountryCC  = regexp.MustCompile(`^[A-Z]{2}$`)
 	reSubCode    = regexp.MustCompile(`^[A-Za-z0-9._-]{0,128}$`)
@@ -237,18 +237,38 @@ func appendSecurityLog(tag, msg string) {
 }
 
 func (s *Server) writeConfigMap(cfg map[string]any) error {
-	if err := os.MkdirAll(filepath.Dir(s.cfgPath), 0700); err != nil {
-		return err
-	}
-	pretty, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := s.cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, append(pretty, '\n'), 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.cfgPath)
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return withFileLock("/run/r28s-cfg.lock", func() error {
+		if err := os.MkdirAll(filepath.Dir(s.cfgPath), 0700); err != nil {
+			return err
+		}
+		pretty, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			return err
+		}
+		tmp, err := os.CreateTemp(filepath.Dir(s.cfgPath), "config-*.tmp")
+		if err != nil {
+			return err
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.Write(append(pretty, '\n')); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return err
+		}
+		_ = tmp.Chmod(0600)
+		_ = tmp.Sync()
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+		if err := os.Rename(tmpName, s.cfgPath); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+		return nil
+	})
 }
 
 func (s *Server) getSecurityConfig() SecurityConfig {
@@ -357,19 +377,31 @@ func (s *Server) recordLoginFailure(ip string) {
 		return
 	}
 	s.lg.mu.Lock()
+	now := time.Now()
+	if len(s.lg.entries) > 256 {
+		for k, v := range s.lg.entries {
+			if (v.LockedUntil.IsZero() || now.After(v.LockedUntil)) && now.Sub(v.LastFail) > time.Duration(sc.BanDurationMin)*time.Minute {
+				delete(s.lg.entries, k)
+			}
+		}
+	}
 	ent, ok := s.lg.entries[ip]
-	if !ok {
+	if !ok && len(s.lg.entries) < 4096 {
 		ent = &failEntry{}
 		s.lg.entries[ip] = ent
 	}
-	if !ent.LastFail.IsZero() && time.Since(ent.LastFail) > time.Duration(sc.BanDurationMin)*time.Minute {
+	if ent == nil {
+		s.lg.mu.Unlock()
+		return
+	}
+	if !ent.LastFail.IsZero() && now.Sub(ent.LastFail) > time.Duration(sc.BanDurationMin)*time.Minute {
 		ent.Count = 0
 	}
 	ent.Count++
-	ent.LastFail = time.Now()
+	ent.LastFail = now
 	locked := false
 	if ent.Count >= sc.WebUIMaxAttempts {
-		ent.LockedUntil = time.Now().Add(time.Duration(sc.BanDurationMin) * time.Minute)
+		ent.LockedUntil = now.Add(time.Duration(sc.BanDurationMin) * time.Minute)
 		locked = true
 	}
 	s.lg.mu.Unlock()
@@ -946,7 +978,9 @@ func (s *Server) handleSecuritySSH(w http.ResponseWriter, r *http.Request) {
 			txt := regexp.MustCompile(`(?m)^#*PermitEmptyPasswords.*$`).ReplaceAllString(string(b), "PermitEmptyPasswords no")
 			_ = os.WriteFile("/etc/ssh/sshd_config", []byte(txt), 0644)
 		}
-		_, _ = runCmd(15*time.Second, "rc-service", "sshd", "restart")
+		if _, err := runCmd(3*time.Second, "pgrep", "-x", "sshd"); err == nil {
+			_, _ = runCmd(15*time.Second, "rc-service", "sshd", "restart")
+		}
 		appendSecurityLog("SSH", "Root password set; PermitEmptyPasswords disabled")
 	case "clear-root-pass":
 		if out, err := runCmd(10*time.Second, "passwd", "-d", "root"); err != nil {
@@ -957,7 +991,9 @@ func (s *Server) handleSecuritySSH(w http.ResponseWriter, r *http.Request) {
 			txt := regexp.MustCompile(`(?m)^#*PermitEmptyPasswords.*$`).ReplaceAllString(string(b), "PermitEmptyPasswords yes")
 			_ = os.WriteFile("/etc/ssh/sshd_config", []byte(txt), 0644)
 		}
-		_, _ = runCmd(15*time.Second, "rc-service", "sshd", "restart")
+		if _, err := runCmd(3*time.Second, "pgrep", "-x", "sshd"); err == nil {
+			_, _ = runCmd(15*time.Second, "rc-service", "sshd", "restart")
+		}
 		appendSecurityLog("SSH", "Root password cleared; PermitEmptyPasswords enabled")
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown action"})
@@ -990,7 +1026,7 @@ func (s *Server) handleWiFiScan(w http.ResponseWriter, r *http.Request) {
 	if iface == "" {
 		iface = "wlan0"
 	}
-	if !reIface.MatchString(iface) {
+	if !validateIfaceArg(iface) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный Wi-Fi интерфейс"})
 		return
 	}

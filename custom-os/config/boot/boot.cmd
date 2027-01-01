@@ -1,4 +1,4 @@
-# R28S-OS U-Boot boot script for FriendlyElec NanoPi R28S (RK3528A)
+# NanoCore OS U-Boot boot script for FriendlyElec NanoPi R28S (RK3528A)
 
 if test -z "${boot_dev}"; then
 	setenv boot_dev ${devtype}
@@ -27,9 +27,9 @@ if test -z "${fdtfile}"; then
 	setenv fdtfile rockchip/rk3528-nanopi-r28s.dtb
 fi
 
-if fatload ${boot_dev} ${boot_part} ${scriptaddr} uEnv.txt; then
+if fatload ${boot_dev} ${boot_part} ${fdt_addr_r} uEnv.txt; then
 	echo "Loading uEnv.txt..."
-	env import -t ${scriptaddr} ${filesize}
+	env import -t ${fdt_addr_r} ${filesize}
 fi
 
 if test -z "${root_label}"; then

@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
 # Configure compressed zram swap (zstd) and mount Android binderfs
 
-description="R28S-OS zram0 swap (640 MiB zstd) and binderfs mount"
+description="NanoCore OS zram0 swap (640 MiB zstd) and binderfs mount"
 
 depend() {
     need localmount

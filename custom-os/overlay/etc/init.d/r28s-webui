@@ -1,9 +1,10 @@
 #!/sbin/openrc-run
-# R28S-OS lightweight Go WebUI daemon (OOM-protected)
+# NanoCore OS lightweight Go WebUI daemon (OOM-protected)
 
-description="R28S-OS Web Management UI"
+description="NanoCore OS Web Management UI"
 
 supervisor=supervise-daemon
+supervise_daemon_args="--oom-score-adj -900"
 command="/usr/local/bin/r28s-webui"
 command_args="-listen :80 -config /etc/r28s/config.json -auth /etc/r28s/auth.json"
 pidfile="/run/r28s-webui.pid"
@@ -28,7 +29,7 @@ start_pre() {
 }
 
 start_post() {
-    # Protect router UI from OOM killer when Android container is under memory pressure
+    # Fallback OOM protection if supervise-daemon flag is unsupported
     if [ -f "${pidfile}" ]; then
         local pid
         pid="$(cat "${pidfile}" 2>/dev/null || true)"

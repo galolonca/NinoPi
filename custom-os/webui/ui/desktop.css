@@ -1,4 +1,4 @@
-/* R28S-OS v2.0.0 — Classic Desktop OS & First-Run Setup Wizard */
+/* NanoCore OS v3.0.0 — Classic Desktop OS & First-Run Setup Wizard */
 
 body.desktop-active {
   overflow: hidden;
@@ -114,10 +114,11 @@ body.desktop-active {
 .desktop-view.ico-lg .desk-icon .ico { font-size: 40px; }
 .desktop-view.ico-lg .desk-icon .lbl { font-size: 12.5px; }
 
-/* Window manager */
+/* Window manager (isolated stacking context so zTop never overtakes taskbar/Start menu) */
 .desk-windows {
   position: absolute;
   inset: 0;
+  z-index: 10;
   pointer-events: none;
 }
 .desk-win {
@@ -302,7 +303,7 @@ body.desktop-active {
   bottom: 52px;
   width: 390px;
   max-width: calc(100vw - 20px);
-  max-height: calc(100vh - 70px);
+  max-height: calc(100dvh - 70px);
   display: flex;
   flex-direction: column;
   background: rgba(20, 24, 34, 0.96);
@@ -549,7 +550,7 @@ body.desktop-active {
 .wizard-card {
   width: 100%;
   max-width: 720px;
-  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   display: flex;
   flex-direction: column;
   background: #171b26;
@@ -679,6 +680,9 @@ body.desktop-active {
 }
 
 @media (max-width: 768px) {
+  .desk-taskbar { padding: 0 6px; gap: 4px; }
+  .desk-tray { gap: 4px; }
+  .tray-chip { padding: 4px 6px; font-size: 11px; }
   .desk-win {
     left: 0 !important;
     top: 0 !important;
@@ -691,4 +695,7 @@ body.desktop-active {
   .wp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fm-wrap { flex-direction: column; }
   .fm-side { width: 100%; max-height: 120px; border-right: none; border-bottom: 1px solid var(--border); }
+}
+@media (max-width: 560px) {
+  #tray-cpu, #tray-ram { display: none; }
 }

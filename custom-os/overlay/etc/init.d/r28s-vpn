@@ -1,30 +1,56 @@
 #!/sbin/openrc-run
-# R28S-OS auto-start VPN client service (non-blocking boot)
+# NanoCore OS auto-start VPN client service (non-blocking boot)
 
-description="R28S-OS VPN Client Auto-Start"
+description="NanoCore OS VPN Client Auto-Start"
 
 depend() {
     need localmount r28s-firewall
-    after dnsmasq
+    after dnsmasq chronyd
 }
 
 start() {
     local store="/etc/r28s/vpn-client.json"
-    if [ ! -f "${store}" ] || [ ! -s /etc/sing-box/config.json ]; then
-        return 0
-    fi
-    local has_auto
-    has_auto="$(jq -r '([.manual_profiles[]? | select(.auto_start == true)] | length) > 0' "${store}" 2>/dev/null || echo "false")"
-    if [ "${has_auto}" = "true" ]; then
-        ebegin "Starting R28S-OS VPN Client (auto-start profile)"
-        /usr/local/sbin/r28s-vpnctl singbox-start >/dev/null 2>&1 &
-        eend 0
-    fi
+    local logf="/var/log/r28s/vpn-boot.log"
+    mkdir -p /var/log/r28s
+
+    (
+        # Wait up to 45s for WAN default route before auto-starting VPN
+        i=0
+        while [ "$i" -lt 15 ]; do
+            ip route show default 2>/dev/null | grep -q . && break
+            sleep 3
+            i=$((i + 1))
+        done
+
+        if [ -f "${store}" ] && [ -s /etc/sing-box/config.json ]; then
+            has_auto="$(jq -r '([.manual_profiles[]? | select(.auto_start == true)] | length) > 0 or (.active_id // "") != ""' "${store}" 2>/dev/null || echo "false")"
+            if [ "${has_auto}" = "true" ]; then
+                echo "[$(date -u +%FT%TZ)] Starting sing-box auto-start profile" >> "${logf}"
+                /usr/local/sbin/r28s-vpnctl singbox-start >> "${logf}" 2>&1 || true
+            fi
+        fi
+
+        if [ -s /etc/wireguard/wg0.conf ] && jq -e '.wg_auto_start == true' "${store}" >/dev/null 2>&1; then
+            echo "[$(date -u +%FT%TZ)] Starting wg0" >> "${logf}"
+            /usr/local/sbin/r28s-vpnctl wg-up >> "${logf}" 2>&1 || true
+        fi
+        if [ -s /etc/amnezia/amneziawg/awg0.conf ] && jq -e '.awg_auto_start == true' "${store}" >/dev/null 2>&1; then
+            echo "[$(date -u +%FT%TZ)] Starting awg0" >> "${logf}"
+            /usr/local/sbin/r28s-vpnctl awg-up >> "${logf}" 2>&1 || true
+        fi
+        if [ -s /etc/openvpn/client.conf ] && jq -e '.ovpn_auto_start == true' "${store}" >/dev/null 2>&1; then
+            echo "[$(date -u +%FT%TZ)] Starting OpenVPN" >> "${logf}"
+            /usr/local/sbin/r28s-vpnctl ovpn-start >> "${logf}" 2>&1 || true
+        fi
+    ) >/dev/null 2>&1 &
     return 0
 }
 
 stop() {
-    ebegin "Stopping R28S-OS VPN Client"
+    ebegin "Stopping NanoCore OS VPN Client"
     /usr/local/sbin/r28s-vpnctl singbox-stop >/dev/null 2>&1 || true
+    /usr/local/sbin/r28s-vpnctl ovpn-stop >/dev/null 2>&1 || true
+    /usr/local/sbin/r28s-vpnctl wg-down >/dev/null 2>&1 || true
+    /usr/local/sbin/r28s-vpnctl awg-down >/dev/null 2>&1 || true
     eend 0
 }

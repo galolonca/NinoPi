@@ -1,5 +1,5 @@
 #!/bin/sh
-# Minimal BusyBox udhcpc script for R28S-OS WAN:
+# Minimal BusyBox udhcpc script for NanoCore OS WAN:
 # Configures IP, netmask, broadcast, MTU, and default route WITHOUT overwriting /etc/resolv.conf
 # (dnsmasq manages LAN/local DNS using no-resolv + wan_dns from config.json).
 set -eu
@@ -20,13 +20,19 @@ case "$1" in
         if [ -n "${ip:-}" ]; then
             MASK="${mask:-24}"
             BCAST="${broadcast:+broadcast ${broadcast}}"
-            ip addr flush dev "${IFACE}" 2>/dev/null || true
-            # shellcheck disable=SC2086
-            ip addr add "${ip}/${MASK}" ${BCAST:-} dev "${IFACE}"
+            want_cidr="${ip}/${MASK}"
+            cur_cidr="$(ip -4 addr show dev "${IFACE}" 2>/dev/null | awk '/inet / {print $2; exit}' || true)"
+            if [ "$1" = "bound" ] || [ "${cur_cidr}" != "${want_cidr}" ]; then
+                ip addr flush dev "${IFACE}" 2>/dev/null || true
+                # shellcheck disable=SC2086
+                ip addr add "${want_cidr}" ${BCAST:-} dev "${IFACE}"
+            fi
         fi
         if [ -n "${router:-}" ]; then
             for r in ${router}; do
-                ip route replace default via "${r}" dev "${IFACE}" metric 100 2>/dev/null || true
+                if ! ip route replace default via "${r}" dev "${IFACE}" metric 100 2>/dev/null; then
+                    ip route replace default via "${r}" dev "${IFACE}" onlink metric 100 2>/dev/null || true
+                fi
                 break
             done
         fi
@@ -45,8 +51,16 @@ case "$1" in
                 rm -f "${_dns_tmp}" /run/r28s-wan-dns
             fi
         fi
+        if [ "$1" = "bound" ] && command -v chronyc >/dev/null 2>&1; then
+            (chronyc burst 2/4 >/dev/null 2>&1 || true) &
+        fi
         ;;
-    leasefail|nak)
+    nak)
+        ip addr flush dev "${IFACE}" 2>/dev/null || true
+        ip route del default dev "${IFACE}" 2>/dev/null || true
+        rm -f /run/r28s-wan-dns
+        ;;
+    leasefail)
         ;;
 esac
 exit 0

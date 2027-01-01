@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared configuration & helpers for R28S-OS custom Alpine Linux (aarch64) build.
+# Shared configuration & helpers for NanoCore OS custom Alpine Linux (aarch64) build.
 # Reuses pinned verified source URLs and SHA256 checksums from ../../scripts/common.sh.
 
 set -euo pipefail
@@ -16,8 +16,8 @@ REPO_ROOT="$(cd "${COS_DIR}/.." && pwd)"
 # shellcheck source=../../scripts/common.sh
 source "${REPO_ROOT}/scripts/common.sh"
 
-readonly OS_NAME="r28s-os"
-readonly OS_VER="2.1.6"
+readonly OS_NAME="nanocore-os"
+readonly OS_VER="3.0.0"
 readonly OS_KVER_SUFFIX="-r28s"
 readonly OS_KVER="${KVER_NUM}${OS_KVER_SUFFIX}"
 readonly ALPINE_BRANCH="v3.23"

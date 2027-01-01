@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
-# R28S-OS Zapret (nfqws) Anti-DPI service (auto-start if enabled in vpn-client.json)
+# NanoCore OS Zapret (nfqws) Anti-DPI service (auto-start if enabled in vpn-client.json)
 
-description="R28S-OS Zapret Anti-DPI (nfqws)"
+description="NanoCore OS Zapret Anti-DPI (nfqws)"
 
 depend() {
     need localmount r28s-firewall
@@ -17,8 +17,11 @@ start() {
     auto_en="$(jq -r 'if .zapret.auto_start == true then "true" else "false" end' "${store}" 2>/dev/null || echo "false")"
     if [ "${auto_en}" = "true" ]; then
         ebegin "Starting Zapret Anti-DPI (nfqws)"
-        /usr/local/sbin/r28s-zapretctl start >/dev/null 2>&1 || true
-        eend 0
+        mkdir -p /var/log/r28s
+        local rc=0
+        /usr/local/sbin/r28s-zapretctl start >/var/log/r28s/zapret-boot.log 2>&1 || rc=$?
+        eend "${rc}"
+        return "${rc}"
     fi
     return 0
 }

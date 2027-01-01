@@ -1,7 +1,8 @@
 #!/sbin/openrc-run
-# Apply R28S-OS router network configuration (WAN/LAN/br-lan/DHCP/Wi-Fi)
+# Apply NanoCore OS router network configuration (WAN/LAN/br-lan/DHCP/Wi-Fi)
 
-description="R28S-OS network configurator"
+description="NanoCore OS network configurator"
+extra_started_commands="reload"
 
 depend() {
     need localmount r28s-firstboot
@@ -10,13 +11,13 @@ depend() {
 }
 
 start() {
-    ebegin "Applying R28S-OS network configuration"
+    ebegin "Applying NanoCore OS network configuration"
     /usr/local/sbin/r28s-netapply >/var/log/r28s/netapply.log 2>&1
     eend $?
 }
 
 reload() {
-    ebegin "Reloading R28S-OS network configuration"
+    ebegin "Reloading NanoCore OS network configuration"
     /usr/local/sbin/r28s-netapply >/var/log/r28s/netapply.log 2>&1
     eend $?
 }

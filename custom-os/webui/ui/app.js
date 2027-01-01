@@ -2,8 +2,9 @@
 
 const $ = (id) => document.getElementById(id);
 let currentCfg = null;
-let lastSys = null;
+window.lastSys = null;
 let screenTimer = null;
+let screenInFlight = false;
 let androidPollTimer = null;
 let androidActionBusy = false;
 let androidOpStartMs = 0;
@@ -94,7 +95,7 @@ const VPN_AD_CATS = [
 ];
 
 const BUILTIN_ZAPRET_STRATS = [
-  { id: "general", name: "general", desc: "Универсальная (v2.1.3): TCP 80 fake,split2 + TLS 443 multisplit+seqovl + QUIC fake", args: "--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --new --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-split-seqovl=${SEQOVL_SZ} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-repeats=6 --dpi-desync-fooling=badseq,md5sig --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin" },
+  { id: "general", name: "general", desc: "Универсальная (NanoCore): TCP 80 fake,split2 + TLS 443 multisplit+seqovl + QUIC fake", args: "--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --new --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-split-seqovl=${SEQOVL_SZ} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-repeats=6 --dpi-desync-fooling=badseq,md5sig --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin" },
   { id: "youtube-no-quic", name: "YouTube без QUIC (рекомендуется)", desc: "Отключает UDP 443 (QUIC) для мгновенного запуска видео по TCP 443 multisplit+seqovl + Discord voice", args: "--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --new --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-split-seqovl=${SEQOVL_SZ} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=50000-50100 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-unknown-udp=${FAKE_DIR}/discord-ip-discovery-with-port.bin" },
   { id: "youtube-discord", name: "YouTube + Discord (с QUIC)", desc: "TLS sniext+1 + seqovl + QUIC fake + Discord UDP discovery 50000-50100", args: "--filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-pos=1,sniext+1 --dpi-desync-split-seqovl=${SEQOVL_SZ} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-repeats=6 --dpi-desync-fooling=badseq --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=8 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin --new --filter-udp=50000-50100 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-unknown-udp=${FAKE_DIR}/discord-ip-discovery-with-port.bin" },
   { id: "alt-multisplit", name: "ALT Multisplit (seqovl)", desc: "TCP multisplit + seqovl pattern + UDP 443 QUIC fake", args: "--filter-tcp=443 --dpi-desync=multisplit --dpi-desync-split-seqovl=${SEQOVL_SZ} --dpi-desync-split-seqovl-pattern=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-split-pos=1,midsld --new --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=4 --dpi-desync-fake-quic=${FAKE_DIR}/quic_initial_www_google_com.bin" },
@@ -167,7 +168,7 @@ function globalLoaderEnd() {
   }, 260);
 }
 
-const r28sProgSlots = new Map();
+const r28sProgSlots = new WeakMap();
 
 function resolveProgEl(target) {
   if (!target) return null;
@@ -428,6 +429,13 @@ function showLogin() {
   $("app-view").classList.add("hidden");
   if (window.R28SDesktop && window.R28SDesktop.hideAll) window.R28SDesktop.hideAll();
   if (screenTimer) { clearInterval(screenTimer); screenTimer = null; }
+  screenInFlight = false;
+  if (androidPollTimer) { clearInterval(androidPollTimer); androidPollTimer = null; }
+  if (androidLiveTimer) { clearInterval(androidLiveTimer); androidLiveTimer = null; }
+  if (androidElapsedTimer) { clearInterval(androidElapsedTimer); androidElapsedTimer = null; }
+  if (androidBannerHideTimer) { clearTimeout(androidBannerHideTimer); androidBannerHideTimer = null; }
+  androidLiveInFlight = false;
+  androidActionBusy = false;
 }
 
 function showApp() {
@@ -441,7 +449,30 @@ function showApp() {
   }
 }
 
+function openTabSmart(tab) {
+  if (window.R28SDesktop && window.R28SDesktop.isDesktopMode && window.R28SDesktop.isDesktopMode()) {
+    window.R28SDesktop.openApp(tab);
+  } else {
+    switchTab(tab);
+  }
+}
+
+function isTabVisible(tab) {
+  const el = $("tab-" + tab);
+  if (!el) return false;
+  if (window.R28SDesktop && window.R28SDesktop.isDesktopMode && window.R28SDesktop.isDesktopMode()) {
+    const win = el.closest(".desk-win");
+    return !!win && !win.classList.contains("minimized");
+  }
+  return el.classList.contains("active");
+}
+
 function switchTab(tab) {
+  if (tab !== "android" && screenTimer) {
+    clearInterval(screenTimer);
+    screenTimer = null;
+    if ($("screen-auto")) $("screen-auto").checked = false;
+  }
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + tab));
   const contentEl = document.querySelector("#app-view > main.content");
@@ -801,7 +832,7 @@ async function loadDash() {
         }).join("")
         : `<tr><td colspan="5" class="muted">${usbHostReady ? "USB Host активен, внешние хабы и устройства не подключены" : "USB Host не активен"}</td></tr>`;
       usbTbl.querySelectorAll("[data-open-usb]").forEach((tr) => {
-        tr.onclick = () => { switchTab("net"); selectBoardPort("usb"); };
+        tr.onclick = () => { openTabSmart("net"); selectBoardPort("usb"); };
       });
     }
 
@@ -1185,16 +1216,20 @@ async function loadAndroid() {
 }
 
 function refreshScreen() {
+  if (screenInFlight) return;
   const img = $("and-screen");
   const hint = $("and-screen-hint");
+  if (!img || !hint) return;
+  screenInFlight = true;
+  img.onload = () => { screenInFlight = false; hint.classList.add("hidden"); };
+  img.onerror = () => { screenInFlight = false; hint.classList.remove("hidden"); };
   img.src = "/api/android/screen?t=" + Date.now();
-  img.onload = () => hint.classList.add("hidden");
-  img.onerror = () => hint.classList.remove("hidden");
 }
 
 function screenCoords(ev) {
   const img = $("and-screen");
   const r = img.getBoundingClientRect();
+  if (!r.width || !r.height) return { x: 0, y: 0 };
   return {
     x: Math.max(0, Math.round(((ev.clientX - r.left) / r.width) * (img.naturalWidth || 540))),
     y: Math.max(0, Math.round(((ev.clientY - r.top) / r.height) * (img.naturalHeight || 960))),
@@ -1573,9 +1608,29 @@ function renderManualProfiles(st) {
       menu.className = "more-menu";
       const items = [
         ["Копировать ссылку", "", () => { navigator.clipboard?.writeText(p.uri || "").catch(() => {}); toast("Скопировано"); }],
-        ["Дублировать", "", async () => { await api("/api/vpnclient/manual", { method: "POST", body: { action: "duplicate", id: p.id } }); loadVPNClient(); }],
-        [p.auto_start ? "Убрать автозапуск" : "Автозапуск", "", async () => { await api("/api/vpnclient/manual", { method: "POST", body: { action: "autostart", id: p.id } }); loadVPNClient(); }],
-        ["Удалить", "danger-txt", async () => { if (confirm("Удалить " + p.name + "?")) { await api("/api/vpnclient/manual", { method: "POST", body: { action: "remove", id: p.id } }); loadVPNClient(); } }],
+        ["Изменить", "", async () => {
+          const newName = prompt("Название профиля:", p.name || "");
+          if (newName === null) return;
+          const newUri = prompt("URI профиля:", p.uri || "");
+          if (!newUri) return;
+          try {
+            await api("/api/vpnclient/manual", { method: "POST", body: { action: "edit", id: p.id, name: newName.trim() || p.name, uri: newUri.trim() } });
+            loadVPNClient();
+          } catch (e) { toast(e.message, true); }
+        }],
+        ["Дублировать", "", async () => {
+          try { await api("/api/vpnclient/manual", { method: "POST", body: { action: "duplicate", id: p.id } }); loadVPNClient(); }
+          catch (e) { toast(e.message, true); }
+        }],
+        [p.auto_start ? "Убрать автозапуск" : "Автозапуск", "", async () => {
+          try { await api("/api/vpnclient/manual", { method: "POST", body: { action: "autostart", id: p.id } }); loadVPNClient(); }
+          catch (e) { toast(e.message, true); }
+        }],
+        ["Удалить", "danger-txt", async () => {
+          if (!confirm("Удалить " + p.name + "?")) return;
+          try { await api("/api/vpnclient/manual", { method: "POST", body: { action: "remove", id: p.id } }); loadVPNClient(); }
+          catch (e) { toast(e.message, true); }
+        }],
       ];
       items.forEach(([label, cls, fn]) => {
         const b = document.createElement("button");
@@ -1728,14 +1783,21 @@ function renderRouteProfiles(st) {
       const bAct = document.createElement("button");
       bAct.className = "btn sm primary";
       bAct.textContent = "Активировать";
-      bAct.onclick = async () => { await api("/api/vpnclient/routes", { method: "POST", body: { action: "activate", id: rp.id } }); loadVPNClient(); };
+      bAct.onclick = async () => {
+        try { await api("/api/vpnclient/routes", { method: "POST", body: { action: "activate", id: rp.id } }); loadVPNClient(); }
+        catch (e) { toast(e.message, true); }
+      };
       wrap.appendChild(bAct);
     }
     if (list.length > 1) {
       const bDel = document.createElement("button");
       bDel.className = "btn sm danger";
       bDel.textContent = "Удалить";
-      bDel.onclick = async () => { if (confirm("Удалить профиль?")) { await api("/api/vpnclient/routes", { method: "POST", body: { action: "remove", id: rp.id } }); loadVPNClient(); } };
+      bDel.onclick = async () => {
+        if (!confirm("Удалить профиль?")) return;
+        try { await api("/api/vpnclient/routes", { method: "POST", body: { action: "remove", id: rp.id } }); loadVPNClient(); }
+        catch (e) { toast(e.message, true); }
+      };
       wrap.appendChild(bDel);
     }
     tr.lastElementChild.appendChild(wrap);
@@ -1828,13 +1890,17 @@ function renderZapret(z) {
       const b = document.createElement("button");
       b.className = "btn sm danger";
       b.textContent = "×";
-      b.onclick = async () => { await api("/api/vpnclient/zapret", { method: "POST", body: { action, entry: v, list: listName } }); loadVPNClient(); };
+      b.onclick = async () => {
+        try { await api("/api/vpnclient/zapret", { method: "POST", body: { action, entry: v, list: listName } }); loadVPNClient(); }
+        catch (e) { toast(e.message, true); }
+      };
       row.appendChild(b);
       el.appendChild(row);
     });
   };
   drawSimpleList("zp-hosts-list", z.hosts_user, "del-host", "user");
   drawSimpleList("zp-ips-list", z.ipset_user, "del-ip", "user");
+  drawSimpleList("zp-excl-list", z.hosts_exclude, "del-host", "exclude");
 
   const allStrats = BUILTIN_ZAPRET_STRATS.concat(z.custom_strategies || []);
   const sList = $("zp-strat-list");
@@ -1852,17 +1918,26 @@ function renderZapret(z) {
     const bSel = document.createElement("button");
     bSel.className = "btn sm " + (isAct ? "accent" : "primary");
     bSel.textContent = isAct ? "Выбрана" : "Выбрать";
-    bSel.onclick = async () => { await api("/api/vpnclient/zapret", { method: "POST", body: { action: "strat-select", id: s.id } }); loadVPNClient(); };
+    bSel.onclick = async () => {
+      try { await api("/api/vpnclient/zapret", { method: "POST", body: { action: "strat-select", id: s.id } }); loadVPNClient(); }
+      catch (e) { toast(e.message, true); }
+    };
     const bFav = document.createElement("button");
     bFav.className = "btn sm";
     bFav.textContent = isFav ? "★" : "☆";
-    bFav.onclick = async () => { await api("/api/vpnclient/zapret", { method: "POST", body: { action: "strat-fav", id: s.id } }); loadVPNClient(); };
+    bFav.onclick = async () => {
+      try { await api("/api/vpnclient/zapret", { method: "POST", body: { action: "strat-fav", id: s.id } }); loadVPNClient(); }
+      catch (e) { toast(e.message, true); }
+    };
     btns.append(bSel, bFav);
     if (isCustom) {
       const bDel = document.createElement("button");
       bDel.className = "btn sm danger";
       bDel.textContent = "×";
-      bDel.onclick = async () => { await api("/api/vpnclient/zapret", { method: "POST", body: { action: "strat-delete", id: s.id } }); loadVPNClient(); };
+      bDel.onclick = async () => {
+        try { await api("/api/vpnclient/zapret", { method: "POST", body: { action: "strat-delete", id: s.id } }); loadVPNClient(); }
+        catch (e) { toast(e.message, true); }
+      };
       btns.appendChild(bDel);
     }
     row.appendChild(btns);
@@ -2074,7 +2149,7 @@ async function loadDocker() {
 }
 
 async function runDockerAction(action, label) {
-  const hasDkProg = !!$("dk-op-prog") && $("tab-sys") && $("tab-sys").classList.contains("active");
+  const hasDkProg = !!$("dk-op-prog") && isTabVisible("sys");
   try {
     const d = hasDkProg
       ? await R28SProgress.run(
@@ -2086,7 +2161,7 @@ async function runDockerAction(action, label) {
       : await api("/api/docker/action", { method: "POST", body: { action } });
     renderDocker(d);
     toast(`Docker: ${label} — OK`);
-    if ($("tab-android") && $("tab-android").classList.contains("active")) loadAndroid();
+    if (isTabVisible("android")) loadAndroid();
   } catch (e) {
     toast(e.message, true);
     loadDocker();
@@ -2171,7 +2246,13 @@ function renderProvidersTable(feeds) {
     };
   });
   tb.querySelectorAll("[data-p-del]").forEach((b) => {
-    b.onclick = () => { selProviders.splice(Number(b.dataset.pDel), 1); renderProvidersTable(lastSec && lastSec.feeds); };
+    b.onclick = () => {
+      const idx = Number(b.dataset.pDel);
+      const removed = selProviders[idx];
+      selProviders.splice(idx, 1);
+      if (removed && removed.id === editingProvId) resetProviderEditor();
+      renderProvidersTable(lastSec && lastSec.feeds);
+    };
   });
 }
 
@@ -2358,7 +2439,7 @@ function collectSecurityForm() {
     dnsbl_categories: selDnsbl,
     dns_rebind_protect: $("sec-dns-rebind").checked,
     dns_force_lan: $("sec-dns-force").checked,
-    blacklist: (lastSec && Array.isArray(lastSec.blacklist)) ? lastSec.blacklist : [],
+    blacklist: ($("sec-ipbl-manual") ? $("sec-ipbl-manual").value.split("\n").map((s) => s.trim()).filter(Boolean) : ((lastSec && Array.isArray(lastSec.blacklist)) ? lastSec.blacklist : [])),
     whitelist: wl,
   };
 }
@@ -2407,7 +2488,7 @@ function renderSecurity(d) {
     { lbl: "IPS / Anti-DDoS", ok: !!a.ids_active, txt: a.ids_active ? (sc.ids_mode === "ids" ? "IDS (лог)" : "IPS (блок)") : "частично" },
     { lbl: "Провайдеры IPS", ok: !!a.providers_active, txt: a.providers_active ? `${selProviders.filter((p) => p.enabled).length} актив.` : "нет актив.", warn: !a.providers_active },
     { lbl: "Анти-брутфорс", ok: !!a.bruteforce_active, txt: a.bruteforce_active ? "активен" : "выкл." },
-    { lbl: "IP-блоклисты IPFire", ok: !!a.ipbl_active, txt: a.ipbl_active ? `${selIpbl.length} списков` : "выкл.", warn: !a.ipbl_active },
+    { lbl: "IP-блоклисты IPFire", ok: !!a.ipbl_active, txt: a.ipbl_active ? `${selIpbl.length + selCustomIpbl.filter((c) => c.enabled).length} списков` : "выкл.", warn: !a.ipbl_active },
     { lbl: "GeoIP Location Block", ok: !!a.geoblock_active, txt: a.geoblock_active ? `${selGeo.length} стран` : "выкл.", warn: !a.geoblock_active },
     { lbl: "DNSBL + Rebind", ok: !!a.dnsbl_active && !!a.dns_rebind_active, txt: a.dnsbl_active ? `${selDnsbl.length} катег.` : (a.dns_rebind_active ? "только rebind" : "выкл."), warn: !a.dnsbl_active },
     { lbl: "Защита Wi-Fi", ok: !!a.wifi_strong_sec, txt: a.wifi_strong_sec ? "OK" : "открытый!" },
@@ -2514,7 +2595,7 @@ async function loadSecurity() {
 async function loadConfig() {
   try {
     currentCfg = await api("/api/config");
-    $("cfg-hostname").value = currentCfg.hostname || "r28s-router";
+    $("cfg-hostname").value = currentCfg.hostname || "nanocore-router";
     $("cfg-wan-if").value = currentCfg.wan_if || "eth0";
     $("cfg-wan-mode").value = currentCfg.wan_mode || "dhcp";
     $("cfg-wan-ip").value = currentCfg.wan_ip || "";
@@ -2529,7 +2610,7 @@ async function loadConfig() {
 
     $("cfg-wifi-en").checked = !!currentCfg.wifi_enabled;
     $("cfg-wifi-if").value = currentCfg.wifi_if || "wlan0";
-    $("cfg-wifi-ssid").value = currentCfg.wifi_ssid || "R28S-Router";
+    $("cfg-wifi-ssid").value = currentCfg.wifi_ssid || "NanoCore-Router";
     $("cfg-wifi-hidden").checked = !!currentCfg.wifi_hidden;
     $("cfg-wifi-sec").value = currentCfg.wifi_security || "wpa2";
     $("cfg-wifi-pmf").value = currentCfg.wifi_pmf || "optional";
@@ -2713,12 +2794,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Subscriptions
   $("btn-vc-sub-add").onclick = async () => {
     try {
-      await R28SProgress.run(
+      const r = await R28SProgress.run(
         "vpn-op-prog",
         "Загрузка и импорт подписки...",
         () => api("/api/vpnclient/sub", { method: "POST", body: { action: "add", name: $("vc-sub-name").value, url: $("vc-sub-url").value } }),
-        { btn: $("btn-vc-sub-add"), okText: "Подписка добавлена" }
+        { btn: $("btn-vc-sub-add"), okText: (res) => (res && res.ok === false) ? (res.error || "Ошибка загрузки подписки") : "Подписка добавлена" }
       );
+      if (r && r.ok === false) {
+        toast(r.error || "Не удалось загрузить подписку", true);
+        loadVPNClient();
+        return;
+      }
       $("vc-sub-name").value = "";
       $("vc-sub-url").value = "";
       toast("Подписка добавлена");
@@ -2775,8 +2861,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-vc-sub-del").onclick = async () => {
     const id = $("vc-sub-select").value;
     if (!id || !confirm("Удалить подписку?")) return;
-    await api("/api/vpnclient/sub", { method: "POST", body: { action: "remove", sub_id: id } });
-    loadVPNClient();
+    try { await api("/api/vpnclient/sub", { method: "POST", body: { action: "remove", sub_id: id } }); loadVPNClient(); }
+    catch (e) { toast(e.message, true); }
   };
 
   // VPN Ad-Filter
@@ -2844,9 +2930,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Routing profiles
   $("btn-rp-create").onclick = async () => {
     const name = $("rp-new-name").value.trim() || "Profile";
-    await api("/api/vpnclient/routes", { method: "POST", body: { action: "create", name } });
-    $("rp-new-name").value = "";
-    loadVPNClient();
+    try {
+      await api("/api/vpnclient/routes", { method: "POST", body: { action: "create", name } });
+      $("rp-new-name").value = "";
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
   };
   $("btn-adv-new").onclick = () => { syncAdvFromEditor(); advRules.push({ name: "Rule " + (advRules.length + 1), outbound: "proxy" }); advSel = advRules.length - 1; renderAdvRules(); };
   $("btn-adv-up").onclick = () => { if (advSel > 0) { syncAdvFromEditor(); [advRules[advSel - 1], advRules[advSel]] = [advRules[advSel], advRules[advSel - 1]]; advSel--; renderAdvRules(); } };
@@ -2928,27 +3016,45 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btn-zp-stop").onclick = zpAct("stop", "остановка");
   $("btn-zp-restart").onclick = zpAct("restart", "перезапуск");
   $("btn-zp-save-main").onclick = async () => {
-    await api("/api/vpnclient/zapret", { method: "POST", body: { action: "save-main", config: {
-      auto_start: $("zp-auto").checked, apply_fw: $("zp-fw").checked, disable_ipv6: $("zp-no6").checked,
-      filter_icmp: $("zp-icmp").checked, flow_offload: $("zp-flow").value, tcp_ports: $("zp-tcp").value, udp_ports: $("zp-udp").value,
-    } } });
-    toast("Сохранено");
-    loadVPNClient();
+    try {
+      await api("/api/vpnclient/zapret", { method: "POST", body: { action: "save-main", config: {
+        auto_start: $("zp-auto").checked, apply_fw: $("zp-fw").checked, disable_ipv6: $("zp-no6").checked,
+        filter_icmp: $("zp-icmp").checked, flow_offload: $("zp-flow").value, tcp_ports: $("zp-tcp").value, udp_ports: $("zp-udp").value,
+      } } });
+      toast("Сохранено");
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
   };
   $("btn-zp-save-set").onclick = async () => {
-    await api("/api/vpnclient/zapret", { method: "POST", body: { action: "save-settings", config: { mode_filter: $("zp-mode").value } } });
-    toast("Сохранено");
+    try {
+      await api("/api/vpnclient/zapret", { method: "POST", body: { action: "save-settings", config: { mode_filter: $("zp-mode").value } } });
+      toast("Сохранено");
+      loadVPNClient();
+    } catch (e) { toast(e.message, true); }
   };
   $("btn-zp-host-add").onclick = async () => {
     const v = $("zp-host-in").value.trim(); if (!v) return;
-    await api("/api/vpnclient/zapret", { method: "POST", body: { action: "add-host", entry: v, list: "user" } });
-    $("zp-host-in").value = ""; loadVPNClient();
+    try {
+      await api("/api/vpnclient/zapret", { method: "POST", body: { action: "add-host", entry: v, list: "user" } });
+      $("zp-host-in").value = ""; loadVPNClient();
+    } catch (e) { toast(e.message, true); }
   };
   $("btn-zp-ip-add").onclick = async () => {
     const v = $("zp-ip-in").value.trim(); if (!v) return;
-    await api("/api/vpnclient/zapret", { method: "POST", body: { action: "add-ip", entry: v } });
-    $("zp-ip-in").value = ""; loadVPNClient();
+    try {
+      await api("/api/vpnclient/zapret", { method: "POST", body: { action: "add-ip", entry: v } });
+      $("zp-ip-in").value = ""; loadVPNClient();
+    } catch (e) { toast(e.message, true); }
   };
+  if ($("btn-zp-excl-add")) {
+    $("btn-zp-excl-add").onclick = async () => {
+      const v = $("zp-excl-in").value.trim(); if (!v) return;
+      try {
+        await api("/api/vpnclient/zapret", { method: "POST", body: { action: "add-host", entry: v, list: "exclude" } });
+        $("zp-excl-in").value = ""; loadVPNClient();
+      } catch (e) { toast(e.message, true); }
+    };
+  }
   $("btn-zp-st-create").onclick = async () => {
     try {
       await api("/api/vpnclient/zapret", { method: "POST", body: { action: "strat-create", strategy: { name: $("zp-st-name").value, desc: $("zp-st-desc").value, args: $("zp-st-args").value } } });
@@ -2994,7 +3100,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const st = await api("/api/android/action", { method: "POST", body });
       stopAndroidLivePolling();
       androidActionBusy = false;
-      setAndroidButtonsBusy(false);
+      setAndroidButtonsBusy(st.operation === "loading" || st.operation === "pulling", action);
       renderAndroid(st);
       if (st.operation === "loading") {
         toast("Подготовка встроенного образа Android (офлайн)...");
@@ -3076,17 +3182,19 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (e.target.checked) { refreshScreen(); screenTimer = setInterval(refreshScreen, 1500); }
   };
   const img = $("and-screen");
-  img.onmousedown = (e) => { dragStart = screenCoords(e); };
-  img.onmouseup = async (e) => {
+  img.onpointerdown = (e) => { dragStart = screenCoords(e); img.setPointerCapture?.(e.pointerId); };
+  img.onpointercancel = () => { dragStart = null; };
+  img.onpointerup = async (e) => {
     if (!dragStart) return;
     const end = screenCoords(e);
     const dist = Math.hypot(end.x - dragStart.x, end.y - dragStart.y);
+    const ds = dragStart;
+    dragStart = null;
     try {
       if (dist < 12) await api("/api/android/input", { method: "POST", body: { action: "tap", x: end.x, y: end.y } });
-      else await api("/api/android/input", { method: "POST", body: { action: "swipe", x: dragStart.x, y: dragStart.y, x2: end.x, y2: end.y, dur: 250 } });
+      else await api("/api/android/input", { method: "POST", body: { action: "swipe", x: ds.x, y: ds.y, x2: end.x, y2: end.y, dur: 250 } });
       setTimeout(refreshScreen, 450);
     } catch (err) { toast(err.message, true); }
-    dragStart = null;
   };
   document.querySelectorAll("[data-key]").forEach((b) => {
     b.onclick = async () => {
@@ -3150,14 +3258,28 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Network config & Port forwarding
   $("btn-pf-add").onclick = () => {
+    const extP = Number($("pf-ext").value);
+    const intP = Number($("pf-int").value);
+    const dip = $("pf-ip").value.trim();
+    if (!extP || extP < 1 || extP > 65535 || !intP || intP < 1 || intP > 65535) {
+      toast("Укажите корректные порты (1–65535)", true);
+      return;
+    }
+    if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(dip)) {
+      toast("Укажите корректный IPv4 назначения", true);
+      return;
+    }
     if (!currentCfg) currentCfg = {};
     if (!Array.isArray(currentCfg.port_forwards)) currentCfg.port_forwards = [];
-    currentCfg.port_forwards.push({ proto: $("pf-proto").value, ext_port: Number($("pf-ext").value), dest_ip: $("pf-ip").value.trim(), dest_port: Number($("pf-int").value) });
+    currentCfg.port_forwards.push({ proto: $("pf-proto").value, ext_port: extP, dest_ip: dip, dest_port: intP });
+    $("pf-ext").value = "";
+    $("pf-ip").value = "";
+    $("pf-int").value = "";
     renderPortForwards();
+    toast("Правило добавлено — нажмите «Сохранить и применить»");
   };
   $("btn-save-cfg").onclick = async () => {
-    if (!currentCfg) return;
-    Object.assign(currentCfg, {
+    const payload = {
       hostname: $("cfg-hostname").value.trim(),
       language: window.getLang(),
       wan_if: $("cfg-wan-if").value.trim(),
@@ -3171,6 +3293,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       lan_ip: $("cfg-lan-ip").value.trim(),
       dhcp_start: $("cfg-dhcp-start").value.trim(),
       dhcp_end: $("cfg-dhcp-end").value.trim(),
+      port_forwards: (currentCfg && Array.isArray(currentCfg.port_forwards)) ? currentCfg.port_forwards : [],
       wifi_enabled: $("cfg-wifi-en").checked,
       wifi_if: $("cfg-wifi-if").value.trim() || "wlan0",
       wifi_ssid: $("cfg-wifi-ssid").value,
@@ -3192,14 +3315,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       wifi_short_gi: $("cfg-wifi-sgi").checked,
       wifi_mac_mode: $("cfg-wifi-mac-mode").value,
       wifi_mac_list: wifiMacList,
-    });
+    };
     try {
       const r = await R28SProgress.run(
         "net-op-prog",
         "Сохранение и применение сети, Wi-Fi и файрвола...",
-        () => api("/api/config", { method: "POST", body: currentCfg }),
+        () => api("/api/config", { method: "POST", body: payload }),
         { btn: $("btn-save-cfg"), okText: (res) => res.warning ? "Применено с предупреждением" : "Настройки сети применены" }
       );
+      if (currentCfg) Object.assign(currentCfg, payload);
       toast(r.warning ? "Сохранено с предупреждением: " + r.warning : "Настройки применены");
       loadDash();
     } catch (e) { toast(e.message, true); }
@@ -3238,7 +3362,23 @@ document.addEventListener("DOMContentLoaded", async () => {
     } catch (e) { $("diag-out").textContent = e.message; }
   };
   $("btn-log-load").onclick = loadLogs;
+  $("log-src").onchange = loadLogs;
+  $("diag-target").onkeydown = (e) => { if (e.key === "Enter") $("btn-diag-run").click(); };
   $("btn-ct-load").onclick = loadConntrack;
+  if ($("btn-sec-update-all")) {
+    $("btn-sec-update-all").onclick = async () => {
+      try {
+        await R28SProgress.run(
+          "sec-op-prog",
+          "Обновление всех фидов безопасности (IPS / IPBL / GeoIP / DNSBL)...",
+          () => api("/api/security/feeds", { method: "POST", body: { action: "update-all" } }),
+          { btn: $("btn-sec-update-all"), okText: "Все фиды безопасности обновлены" }
+        );
+        toast("Все фиды безопасности обновлены");
+        loadSecurity();
+      } catch (e) { toast(e.message, true); }
+    };
+  }
 
   // Wi-Fi fine-grained controls
   document.querySelectorAll(".wifi-sub-btn").forEach((b) => {
@@ -3453,7 +3593,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnLsusb = $("btn-usb-lsusb");
   if (btnLsusb) {
     btnLsusb.onclick = () => {
-      switchTab("diag");
+      openTabSmart("diag");
       $("diag-tool").value = "lsusb";
       $("diag-target").value = "";
       $("btn-diag-run").click();

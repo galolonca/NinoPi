@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build bootable Alpine Linux v3.23 (aarch64) R28S-OS raw disk image for NanoPi R28S.
+# Build bootable Alpine Linux v3.23 (aarch64) NanoCore OS raw disk image for NanoPi R28S.
 # Uses explicit sfdisk MBR (p1 FAT32 @ 16 MiB, p2 ext4 with deterministic PARTUUID)
 # and writes verified U-Boot 2026.10 at offset 32 KiB.
 
@@ -111,6 +111,7 @@ unit: sectors
 EOF
 
 LOOP_DEV=""
+INITRD_DIR=""
 MNT="$(mktemp -d "${COS_WORK_DIR}/mnt-os.XXXXXX")"
 
 unmount_safe() {
@@ -133,6 +134,9 @@ cleanup() {
         unmount_safe "${MNT}/boot"
         unmount_safe "${MNT}"
         rmdir "${MNT}" 2>/dev/null || true
+    fi
+    if [ -n "${INITRD_DIR}" ] && [ -d "${INITRD_DIR}" ]; then
+        rm -rf "${INITRD_DIR}"
     fi
     if [ -n "${LOOP_DEV}" ]; then
         losetup -d "${LOOP_DEV}" 2>/dev/null || true
@@ -191,17 +195,17 @@ log "Installing Alpine ${ALPINE_BRANCH} router & Android sandbox packages ..."
 chroot "${MNT}" /sbin/apk update
 chroot "${MNT}" /sbin/apk add --no-cache \
     alpine-base openrc eudev eudev-openrc kmod busybox-static \
-    ca-certificates tzdata bash shadow sudo openssh chrony brotli-libs \
-    iproute2 iproute2-tc nftables iptables iptables-legacy ipset conntrack-tools \
+    ca-certificates tzdata bash shadow openssh chrony brotli-libs \
+    iproute2 iproute2-tc nftables iptables iptables-legacy conntrack-tools \
     libnetfilter_queue libnfnetlink libmnl zlib openresolv \
-    ethtool bridge-utils ppp ppp-pppoe vlan iputils \
-    dnsmasq hostapd wpa_supplicant iw wireless-regdb \
-    wireguard-tools openvpn strongswan stunnel tor sing-box \
-    docker docker-cli docker-openrc containerd containerd-openrc runc android-tools squashfs-tools fuse3 zram-init zstd \
-    util-linux e2fsprogs e2fsprogs-extra dosfstools exfatprogs parted sfdisk lsblk gptfdisk \
-    usbutils usb-modeswitch i2c-tools pciutils \
-    htop iftop iotop iptraf-ng tcpdump mtr iperf3 nmap fping whois bind-tools \
-    curl wget jq socat tmux mc vim nano rsync vnstat avahi lldpd inadyn \
+    ethtool ppp ppp-pppoe iputils \
+    dnsmasq hostapd iw wireless-regdb \
+    wireguard-tools openvpn sing-box \
+    docker docker-cli docker-openrc containerd containerd-openrc runc android-tools zstd \
+    util-linux e2fsprogs dosfstools exfatprogs parted sfdisk lsblk \
+    usbutils usb-modeswitch \
+    htop tcpdump mtr iperf3 bind-tools \
+    curl wget jq tmux nano \
     linux-firmware-rtl_nic linux-firmware-rtw88 linux-firmware-mediatek
 
 # Copy kernel, DTBs, modules, optional firmware & OOT binaries
@@ -211,6 +215,7 @@ mkdir -p "${MNT}/boot/dtbs/rockchip" "${MNT}/boot/extlinux"
 cp -f "${K_ART}/boot/dtbs/rockchip/"*.dtb "${MNT}/boot/dtbs/rockchip/"
 mkdir -p "${MNT}/lib/modules"
 cp -a "${K_ART}/modules/lib/modules/${ACTUAL_KREL}" "${MNT}/lib/modules/"
+rm -f "${MNT}/lib/modules/${ACTUAL_KREL}/build" "${MNT}/lib/modules/${ACTUAL_KREL}/source"
 
 if [ -d "${K_ART}/firmware" ] && [ -n "$(ls -A "${K_ART}/firmware" 2>/dev/null || true)" ]; then
     mkdir -p "${MNT}/lib/firmware"
@@ -276,8 +281,25 @@ fi
 
 # Copy system overlay (pure LF, executable bits enforced)
 cp -af "${COS_DIR}/overlay/." "${MNT}/"
-chmod 0755 "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-*
+chmod 0755 "${MNT}/etc/init.d/"r28s-* "${MNT}/usr/local/sbin/"r28s-* "${MNT}/usr/local/sbin/"nanocore-* 2>/dev/null || true
+chmod 0755 "${MNT}/etc/periodic/hourly/"r28s-* "${MNT}/etc/periodic/daily/"r28s-* 2>/dev/null || true
 cp -f "${K_ART}/oot-modules.txt" "${MNT}/etc/r28s/oot-modules.txt"
+
+# Keep openresolv from overwriting /etc/resolv.conf (dnsmasq manages local DNS)
+cat > "${MNT}/etc/resolvconf.conf" <<'RCEOF'
+# Keep /etc/resolv.conf pointing to local dnsmasq (127.0.0.1)
+resolv_conf=/run/resolvconf-vpn.conf
+RCEOF
+
+# Ensure root crontab runs Alpine periodic hourly/daily jobs
+mkdir -p "${MNT}/etc/crontabs"
+if [ ! -s "${MNT}/etc/crontabs/root" ]; then
+    cat > "${MNT}/etc/crontabs/root" <<'CRONEOF'
+0 * * * * run-parts /etc/periodic/hourly
+0 4 * * * run-parts /etc/periodic/daily
+CRONEOF
+    chmod 0600 "${MNT}/etc/crontabs/root"
+fi
 
 # Embed offline Android (Redroid 11) bundle & microG APKs directly inside image
 if [ "${BUNDLE_ANDROID}" = "1" ]; then
@@ -304,7 +326,7 @@ fi
 # Create Desktop OS folders & welcome note
 mkdir -p "${MNT}/root/Desktop" "${MNT}/mnt/usb"
 cat > "${MNT}/root/Desktop/Добро_пожаловать.txt" <<WELCOMEEOF
-Добро пожаловать в R28S-OS v${OS_VER} (NanoPi R28S)!
+Добро пожаловать в NanoCore OS v${OS_VER} (NanoPi R28S)!
 
 Это папка вашего рабочего стола: /root/Desktop
 Сюда можно сохранять файлы, папки и ярлыки (.r28s.json).
@@ -315,6 +337,24 @@ cat > "${MNT}/root/Desktop/Добро_пожаловать.txt" <<WELCOMEEOF
 Переключение между «Рабочим столом» и «Классической панелью»
 доступно в меню «Пуск», в трее и на странице «Система».
 WELCOMEEOF
+
+# Enforce root:root ownership on files copied from CI runner workspace
+for own_path in \
+    "${MNT}/lib/modules/${ACTUAL_KREL}" \
+    "${MNT}/lib/firmware" \
+    "${MNT}/usr/local" \
+    "${MNT}/etc/r28s" \
+    "${MNT}/etc/docker" \
+    "${MNT}/etc/conf.d" \
+    "${MNT}/etc/sysctl.d" \
+    "${MNT}/etc/network" \
+    "${MNT}/etc/periodic" \
+    "${MNT}/etc/crontabs" \
+    "${MNT}/var/lib/r28s" \
+    "${MNT}/root"; do
+    [ -e "${own_path}" ] && chown -R 0:0 "${own_path}"
+done
+chown 0:0 "${MNT}/etc/init.d/"r28s-* "${MNT}/etc/resolvconf.conf" 2>/dev/null || true
 
 # Build tiny self-contained BusyBox initramfs (boots by LABEL, then PARTUUID, then mmcblk fallback)
 log "Building self-contained BusyBox initramfs (/boot/initrd.img + /boot/uInit) ..."
@@ -335,7 +375,7 @@ export PATH
 /bin/busybox mount -t sysfs sysfs /sys
 
 log() {
-    echo "[R28S-INITRD] $*" > /dev/console 2>/dev/null || echo "[R28S-INITRD] $*"
+    echo "[NANOCORE-INITRD] $*" > /dev/console 2>/dev/null || echo "[NANOCORE-INITRD] $*"
 }
 
 log "Starting rootfs lookup (LABEL=R28SROOT -> PARTUUID=28520000-02 -> mmcblk1p2/mmcblk0p2)..."
@@ -349,7 +389,7 @@ while [ "$i" -lt 30 ]; do
         "/dev/mmcblk1p2" \
         "/dev/mmcblk0p2"; do
         [ -n "$cand" ] && [ -b "$cand" ] || continue
-        if /bin/busybox mount -t ext4 -o rw "$cand" /newroot 2>/dev/null; then
+        if /bin/busybox mount -t ext4 -o ro "$cand" /newroot 2>/dev/null; then
             if [ -x /newroot/sbin/init ]; then
                 ROOT_DEV="$cand"
                 break 2
@@ -362,11 +402,15 @@ while [ "$i" -lt 30 ]; do
 done
 
 if [ -z "$ROOT_DEV" ]; then
-    log "ERROR: Failed to locate/mount R28S-OS rootfs!"
+    log "ERROR: Failed to locate/mount NanoCore OS rootfs!"
     log "Available block devices:"
     /bin/busybox ls -la /dev/mmcblk* > /dev/console 2>&1 || true
     /bin/busybox cat /proc/partitions > /dev/console 2>&1 || true
     exec /bin/sh </dev/console >/dev/console 2>&1
+fi
+
+if [ ! -e /newroot/etc/runlevels/boot/root ]; then
+    /bin/busybox mount -o remount,rw /newroot 2>/dev/null || true
 fi
 
 log "Mounted $ROOT_DEV -> /newroot, switching root..."
@@ -377,7 +421,8 @@ chmod 0755 "${INITRD_DIR}/init"
 
 (cd "${INITRD_DIR}" && find . -print0 | cpio --null -H newc -o --quiet | gzip -9 > "${MNT}/boot/initrd.img")
 rm -rf "${INITRD_DIR}"
-"${MKIMAGE}" -A arm64 -O linux -T ramdisk -C gzip -n "R28S-OS initrd" -d "${MNT}/boot/initrd.img" "${MNT}/boot/uInit" >/dev/null
+INITRD_DIR=""
+"${MKIMAGE}" -A arm64 -O linux -T ramdisk -C gzip -n "NanoCore OS initrd" -d "${MNT}/boot/initrd.img" "${MNT}/boot/uInit" >/dev/null
 
 # Boot files: uEnv.txt, boot.scr, extlinux/extlinux.conf
 cat > "${MNT}/boot/uEnv.txt" <<EOF
@@ -390,12 +435,12 @@ EOF
 "${MKIMAGE}" -C none -A arm -T script -d "${COS_DIR}/config/boot/boot.cmd" "${MNT}/boot/boot.scr" >/dev/null
 
 cat > "${MNT}/boot/extlinux/extlinux.conf" <<EOF
-DEFAULT r28s-os
+DEFAULT nanocore-os
 PROMPT 0
 TIMEOUT 10
 
-LABEL r28s-os
-    MENU LABEL R28S-OS ${OS_VER} (Linux ${ACTUAL_KREL})
+LABEL nanocore-os
+    MENU LABEL NanoCore OS ${OS_VER} (Linux ${ACTUAL_KREL})
     LINUX /Image
     INITRD /initrd.img
     FDT /dtbs/rockchip/rk3528-nanopi-r28s.dtb
@@ -409,8 +454,20 @@ LABEL=R28SBOOT  /boot  vfat  defaults,utf8                       0  2
 tmpfs           /tmp   tmpfs defaults,nosuid,nodev,size=192m     0  0
 EOF
 
-printf '%s\n' "r28s-router" > "${MNT}/etc/hostname"
-printf 'R28S-OS %s (Alpine %s / Linux %s) — NanoPi R28S\n' "${OS_VER}" "${ALPINE_BRANCH}" "${ACTUAL_KREL}" > "${MNT}/etc/os-release-r28s"
+printf '%s\n' "nanocore-router" > "${MNT}/etc/hostname"
+cat > "${MNT}/etc/os-release" <<EOF
+NAME="NanoCore OS"
+ID=nanocore
+ID_LIKE=alpine
+VERSION_ID="${OS_VER}"
+PRETTY_NAME="NanoCore OS ${OS_VER} (Alpine ${ALPINE_BRANCH} / Linux ${ACTUAL_KREL})"
+HOME_URL="https://github.com/galolonca/NinoPi"
+EOF
+printf 'NanoCore OS %s (Alpine %s / Linux %s) — NanoPi R28S\n' "${OS_VER}" "${ALPINE_BRANCH}" "${ACTUAL_KREL}" > "${MNT}/etc/os-release-r28s"
+cat > "${MNT}/etc/motd" <<EOF
+Welcome to NanoCore OS v${OS_VER} (FriendlyElec NanoPi R28S / RK3528A)
+WebUI: http://192.168.10.1   |   Factory reset: nanocore-factory-reset
+EOF
 
 # Serial console @ 1500000 baud with passwordless root auto-login for RK3528A UART0
 if grep -q 'ttyS0' "${MNT}/etc/inittab"; then
@@ -452,14 +509,29 @@ fi
 for svc in sysfs procfs devfs dmesg cgroups udev udev-trigger udev-settle; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" sysinit
 done
+for svc in fsck root seedrng; do
+    if [ -x "${MNT}/etc/init.d/${svc}" ]; then
+        chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot
+    fi
+done
 for svc in localmount hwclock modules sysctl hostname bootmisc networking r28s-zram r28s-firstboot r28s-network r28s-firewall; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" boot
+done
+for svc in syslog crond; do
+    if [ -x "${MNT}/etc/init.d/${svc}" ]; then
+        chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" default
+    fi
 done
 for svc in sshd chronyd dnsmasq containerd docker r28s-webui r28s-docker-auto r28s-vpn r28s-zapret r28s-vpn-watch; do
     chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" default
 done
+for svc in killprocs mount-ro savecache; do
+    if [ -x "${MNT}/etc/init.d/${svc}" ]; then
+        chroot "${MNT}" /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin rc-update add "${svc}" shutdown
+    fi
+done
 
-# Replace temporary build DNS with clean local resolver symlink/file
+# Replace temporary build DNS with clean local resolver file
 cat > "${MNT}/etc/resolv.conf" <<EOF
 nameserver 127.0.0.1
 nameserver 1.1.1.1
@@ -468,12 +540,21 @@ EOF
 # Unmount chroot & filesystems cleanly before writing bootloader
 if [ "${HOST_ARCH}" != "aarch64" ]; then
     unmount_safe "${MNT}/usr/bin/qemu-aarch64-static"
+    rm -f "${MNT}/usr/bin/qemu-aarch64-static"
 fi
 unmount_safe "${MNT}/dev/pts"
 unmount_safe "${MNT}/dev"
 unmount_safe "${MNT}/proc"
 unmount_safe "${MNT}/sys"
 unmount_safe "${MNT}/tmp"
+
+# Zero-fill free ext4 space for tighter xz compression
+if [ "${COMPRESS}" -eq 1 ]; then
+    log "Zero-filling free rootfs space for tighter xz compression ..."
+    dd if=/dev/zero of="${MNT}/.nanocore-zero" bs=1M status=none 2>/dev/null || true
+    rm -f "${MNT}/.nanocore-zero"
+    sync
+fi
 sync
 unmount_safe "${MNT}/boot"
 unmount_safe "${MNT}"

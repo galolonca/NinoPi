@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
 # Background self-healing Docker & offline Android bundle preload watchdog
 
-description="R28S-OS Docker auto-heal and offline Android image preloader"
+description="NanoCore OS Docker auto-heal and offline Android image preloader"
 
 supervisor=supervise-daemon
 command="/usr/local/sbin/r28s-docker-auto-loop"

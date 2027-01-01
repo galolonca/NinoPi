@@ -1,4 +1,4 @@
-name: Build R28S-OS Custom Router (Alpine + WebUI + APK Sandbox)
+name: Build NanoCore OS (Alpine + WebUI + APK Sandbox)
 
 on:
   workflow_dispatch:
@@ -33,7 +33,7 @@ permissions:
 
 jobs:
   build-r28s-os:
-    name: Build R28S-OS (ARM64 Native)
+    name: Build NanoCore OS (ARM64 Native)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     env:
@@ -43,6 +43,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Export OS version
+        run: |
+          VER="$(grep -E '^readonly OS_VER=' custom-os/scripts/common.sh | sed -E 's/.*"([^"]+)".*/\1/')"
+          echo "OS_VER=${VER}" >> "$GITHUB_ENV"
 
       - name: Setup Go 1.25
         uses: actions/setup-go@v5
@@ -66,7 +71,6 @@ jobs:
         with:
           path: /tmp/r28s-os-work/artifacts/uboot
           key: r28s-os-uboot-2026.10-${{ hashFiles('patches/u-boot/**', 'custom-os/scripts/01-build-uboot.sh') }}
-          save-always: true
 
       - name: Restore Kernel cache
         if: ${{ !inputs.skip_cache }}
@@ -75,7 +79,6 @@ jobs:
         with:
           path: /tmp/r28s-os-work/artifacts/kernel
           key: r28s-os-kernel-6.18.67-awg${{ inputs.build_amneziawg }}-aic${{ inputs.build_aic8800 }}-${{ hashFiles('patches/linux/**', 'custom-os/config/kernel/**', 'custom-os/scripts/02-build-kernel.sh') }}
-          save-always: true
 
       - name: Build U-Boot 2026.10 (if not cached)
         if: ${{ steps.cache-uboot.outputs.cache-hit != 'true' }}
@@ -99,7 +102,6 @@ jobs:
         with:
           path: /tmp/r28s-os-work/artifacts/android
           key: r28s-os-android-redroid11-microg-v1-${{ hashFiles('custom-os/scripts/02b-fetch-android-bundle.sh') }}
-          save-always: true
 
       - name: Fetch offline Android Redroid + microG bundle (if not cached)
         if: ${{ inputs.bundle_android && steps.cache-android.outputs.cache-hit != 'true' }}
@@ -130,23 +132,23 @@ jobs:
             COS_WORK_DIR="${COS_WORK_DIR}" \
             COS_OUT_DIR="${COS_OUT_DIR}" \
             BUNDLE_ANDROID="${{ inputs.bundle_android && '1' || '0' }}" \
-            bash custom-os/scripts/05-verify-image.sh | tee "${COS_OUT_DIR}/verify-r28s-os.log"
+            bash custom-os/scripts/05-verify-image.sh | tee "${COS_OUT_DIR}/verify-nanocore-os.log"
 
       - name: Stage release artifacts
         run: |
           mkdir -p release-bundle
           cp -f "${COS_OUT_DIR}"/*.img.xz release-bundle/
           cp -f "${COS_OUT_DIR}"/*.img.xz.sha256 release-bundle/
-          cp -f "${COS_OUT_DIR}/verify-r28s-os.log" release-bundle/
+          cp -f "${COS_OUT_DIR}/verify-nanocore-os.log" release-bundle/
           cp -f "${COS_WORK_DIR}/artifacts/webui/r28s-webui" release-bundle/
           cp -f "${COS_WORK_DIR}/artifacts/kernel/kernel.config" release-bundle/
           cp -f "${COS_WORK_DIR}/artifacts/kernel/oot-modules.txt" release-bundle/
           ls -lh release-bundle/
 
-      - name: Upload R28S-OS artifact bundle
+      - name: Upload NanoCore OS artifact bundle
         uses: actions/upload-artifact@v4
         with:
-          name: r28s-os-nanopi-r28s-${{ github.run_number }}
+          name: nanocore-os-nanopi-r28s-${{ github.run_number }}
           path: release-bundle/
           compression-level: 0
           retention-days: 30
@@ -155,12 +157,12 @@ jobs:
         if: ${{ inputs.publish_release }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: r28s-os-v2.1.6-run${{ github.run_number }}
-          name: "R28S-OS v2.1.6 (run #${{ github.run_number }})"
+          tag_name: nanocore-os-v${{ env.OS_VER }}-run${{ github.run_number }}
+          name: "NanoCore OS v${{ env.OS_VER }} (run #${{ github.run_number }})"
           body: |
-            Custom lightweight Alpine Linux v3.23 (aarch64) router OS for FriendlyElec NanoPi R28S (1 GB RAM).
-            - Default WebUI: http://192.168.10.1 (admin / r28s-admin)
-            - Default Wi-Fi: R28S-Router / r28s123456
-            - Default SSH: root@192.168.10.1 (passwordless; UART0 autologin as root)
-            - See verify-r28s-os.log and oot-modules.txt in attached files.
+            NanoCore OS — custom lightweight Alpine Linux v3.23 (aarch64) router OS for FriendlyElec NanoPi R28S (1 GB RAM).
+            - Default WebUI: http://192.168.10.1 (admin / nanocore-admin)
+            - Default Wi-Fi: NanoCore-Router / nanocore123456
+            - Default SSH: root@192.168.10.1 (passwordless on LAN; UART0 autologin as root)
+            - See verify-nanocore-os.log and oot-modules.txt in attached files.
           files: release-bundle/*

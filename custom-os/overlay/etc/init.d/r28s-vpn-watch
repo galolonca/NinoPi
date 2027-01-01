@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
 # Watchdog that keeps Android VPN tun0 NAT/policy-routing synced
 
-description="R28S-OS Android VPN tun0 routing watchdog"
+description="NanoCore OS Android VPN tun0 routing watchdog"
 
 supervisor=supervise-daemon
 command="/usr/local/sbin/r28s-vpn-watch-loop"

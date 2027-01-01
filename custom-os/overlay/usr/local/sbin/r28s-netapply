@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Apply R28S-OS networking and fine-grained Wi-Fi AP configuration from /etc/r28s/config.json
+# Apply NanoCore OS networking and fine-grained Wi-Fi AP configuration from /etc/r28s/config.json
 set -euo pipefail
 
 CFG="/etc/r28s/config.json"
 [ -f "${CFG}" ] || CFG="/etc/r28s/config.default.json"
 
-HOSTNAME_VAL="$(jq -r '.hostname // "r28s-router"' "${CFG}")"
+HOSTNAME_VAL="$(jq -r '.hostname // "nanocore-router"' "${CFG}")"
 WAN_IF="$(jq -r '.wan_if // "eth0"' "${CFG}")"
 LAN_IF="$(jq -r '.lan_if // "eth1"' "${CFG}")"
 if [ -x /usr/local/sbin/r28s-ifmap ]; then
-    WAN_MAPPED="$(/usr/local/sbin/r28s-ifmap --wan 2>/dev/null || true)"
-    LAN_MAPPED="$(/usr/local/sbin/r28s-ifmap --lan 2>/dev/null || true)"
+    MAP_OUT="$(/usr/local/sbin/r28s-ifmap 2>/dev/null || true)"
+    WAN_MAPPED="$(printf '%s\n' "${MAP_OUT}" | awk -F= '/^WAN_IF=/{print $2}')"
+    LAN_MAPPED="$(printf '%s\n' "${MAP_OUT}" | awk -F= '/^LAN_IF=/{print $2}')"
     [ -n "${WAN_MAPPED}" ] && WAN_IF="${WAN_MAPPED}"
     [ -n "${LAN_MAPPED}" ] && LAN_IF="${LAN_MAPPED}"
 fi
@@ -28,8 +29,8 @@ DHCP_END="$(jq -r '.dhcp_end // "192.168.10.240"' "${CFG}")"
 # Fine-grained Wi-Fi parameters
 WIFI_EN="$(jq -r '.wifi_enabled // false' "${CFG}")"
 WIFI_IF="$(jq -r '.wifi_if // "wlan0"' "${CFG}")"
-WIFI_SSID="$(jq -r '.wifi_ssid // "R28S-Router"' "${CFG}")"
-WIFI_PASS="$(jq -r '.wifi_pass // "r28s123456"' "${CFG}")"
+WIFI_SSID="$(jq -r '.wifi_ssid // "NanoCore-Router"' "${CFG}" | tr -d '\r\n')"
+WIFI_PASS="$(jq -r '.wifi_pass // "nanocore123456"' "${CFG}" | tr -d '\r\n')"
 WIFI_BAND="$(jq -r '.wifi_band // "2.4g"' "${CFG}")"
 WIFI_STD="$(jq -r '.wifi_standard // "n"' "${CFG}")"
 WIFI_CH="$(jq -r '.wifi_channel // 6' "${CFG}")"
@@ -37,7 +38,7 @@ WIFI_WIDTH="$(jq -r '.wifi_width // 20' "${CFG}")"
 WIFI_COUNTRY="$(jq -r '.wifi_country // "RU"' "${CFG}" | tr '[:lower:]' '[:upper:]')"
 WIFI_TXPOWER="$(jq -r '.wifi_txpower // 0' "${CFG}")"
 WIFI_SEC="$(jq -r '.wifi_security // "wpa2"' "${CFG}")"
-WIFI_PMF="$(jq -r '.wifi_pmf // "optional"' "${CFG}")"
+WIFI_PMF="$(jq -r '.wifi_pmf // "disabled"' "${CFG}")"
 WIFI_HIDDEN="$(jq -r '.wifi_hidden // false' "${CFG}")"
 WIFI_ISOLATE="$(jq -r '.wifi_isolate // false' "${CFG}")"
 WIFI_MAX_STA="$(jq -r '.wifi_max_sta // 32' "${CFG}")"
@@ -55,7 +56,14 @@ case "${WIFI_BEACON}" in ''|*[!0-9]*) WIFI_BEACON=100 ;; esac
 case "${WIFI_DTIM}" in ''|*[!0-9]*) WIFI_DTIM=2 ;; esac
 [[ "${WIFI_COUNTRY}" =~ ^[A-Z0-9]{2}$ ]] || WIFI_COUNTRY="RU"
 
-# Validate interfaces / IPv4 fields strictly
+# Validate LAN IPv4 / CIDR strictly before flushing br-lan
+if ! [[ "${LAN_IP}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    echo "[$(date -u +%FT%TZ)] WARN: Invalid lan_ip '${LAN_IP}', falling back to 192.168.10.1" >&2
+    LAN_IP="192.168.10.1"
+fi
+case "${LAN_CIDR}" in ''|*[!0-9]*) LAN_CIDR=24 ;; esac
+[ "${LAN_CIDR}" -ge 8 ] && [ "${LAN_CIDR}" -le 30 ] || LAN_CIDR=24
+
 ip link show lo >/dev/null 2>&1 && ip link set lo up || true
 
 if [ -n "${HOSTNAME_VAL}" ]; then
@@ -63,11 +71,18 @@ if [ -n "${HOSTNAME_VAL}" ]; then
     printf '%s\n' "${HOSTNAME_VAL}" > /etc/hostname
 fi
 
-# Configure LAN bridge (br-lan) with LAN_IF
+# Configure LAN bridge (br-lan) with LAN_IF (release any old eth* member first)
 if ! ip link show br-lan >/dev/null 2>&1; then
     ip link add name br-lan type bridge stp_state 0
 fi
 ip link set br-lan up
+for _m in /sys/class/net/br-lan/brif/eth*; do
+    [ -e "${_m}" ] || continue
+    _mn="$(basename "${_m}")"
+    if [ "${_mn}" != "${LAN_IF}" ]; then
+        ip link set "${_mn}" nomaster 2>/dev/null || true
+    fi
+done
 if ip link show "${LAN_IF}" >/dev/null 2>&1; then
     ip addr flush dev "${LAN_IF}" 2>/dev/null || true
     ip link set "${LAN_IF}" master br-lan
@@ -83,21 +98,34 @@ if [ -f /run/hostapd-r28s.pid ]; then
     rm -f /run/hostapd-r28s.pid
 fi
 pkill -f "hostapd.*r28s.conf" 2>/dev/null || true
+for _wstop in 1 2 3 4 5 6 7 8; do
+    pgrep -f "hostapd.*r28s.conf" >/dev/null 2>&1 || break
+    sleep 0.25
+done
+
+if [ "${WIFI_EN}" != "true" ]; then
+    if ip link show "${WIFI_IF}" >/dev/null 2>&1; then
+        ip link set "${WIFI_IF}" nomaster 2>/dev/null || true
+        ip link set "${WIFI_IF}" down 2>/dev/null || true
+    fi
+fi
 
 if [ "${WIFI_EN}" = "true" ] && ! ip link show "${WIFI_IF}" >/dev/null 2>&1; then
     modprobe aic8800_bsp 2>/dev/null || true
     modprobe aic8800_fdrv 2>/dev/null || true
-    for _w in $(seq 1 20); do
+    for _w in $(seq 1 12); do
         if ip link show "${WIFI_IF}" >/dev/null 2>&1; then
             break
         fi
+        sleep 0.5
+    done
+    if ! ip link show "${WIFI_IF}" >/dev/null 2>&1; then
         for _cand in /sys/class/net/wlan*; do
             [ -e "${_cand}" ] || continue
             WIFI_IF="$(basename "${_cand}")"
-            break 2
+            break
         done
-        sleep 0.5
-    done
+    fi
 fi
 
 if [ "${WIFI_EN}" = "true" ] && ip link show "${WIFI_IF}" >/dev/null 2>&1; then
@@ -105,9 +133,13 @@ if [ "${WIFI_EN}" = "true" ] && ip link show "${WIFI_IF}" >/dev/null 2>&1; then
     command -v iw >/dev/null 2>&1 && iw reg set "${WIFI_COUNTRY}" 2>/dev/null || true
 
     HW_MODE="g"
-    if [ "${WIFI_BAND}" = "5g" ] || [ "${WIFI_CH}" -gt 14 ]; then
+    if [ "${WIFI_BAND}" = "5g" ]; then
         HW_MODE="a"
-        WIFI_BAND="5g"
+        if [ "${WIFI_CH}" -lt 36 ] && [ "${WIFI_CH}" -ne 0 ]; then
+            WIFI_CH=36
+        fi
+    elif [ "${WIFI_CH}" -gt 14 ]; then
+        WIFI_CH=6
     fi
 
     # Compute HT40 direction & VHT/HE center frequency index
@@ -129,7 +161,9 @@ if [ "${WIFI_EN}" = "true" ] && ip link show "${WIFI_IF}" >/dev/null 2>&1; then
         fi
         if [ "${WIFI_SHORT_GI}" = "true" ]; then
             HT_CAPAB="${HT_CAPAB}[SHORT-GI-20]"
-            [ "${WIFI_WIDTH}" -ge 40 ] && HT_CAPAB="${HT_CAPAB}[SHORT-GI-40]"
+            if [ "${WIFI_WIDTH}" -ge 40 ] && [[ "${HT_CAPAB}" == *"[HT40"* ]]; then
+                HT_CAPAB="${HT_CAPAB}[SHORT-GI-40]"
+            fi
         fi
     fi
 
@@ -267,28 +301,46 @@ deny_mac_file=/etc/hostapd/r28s.deny"
 
     chmod 0600 /etc/hostapd/r28s.conf
     if ! hostapd -B -P /run/hostapd-r28s.pid -f /var/log/r28s/hostapd.log /etc/hostapd/r28s.conf 2>>/var/log/r28s/hostapd.log; then
-        echo "[$(date -u +%FT%TZ)] WARN: hostapd failed with requested config, retrying safe 20MHz 802.11n WPA2 fallback" >> /var/log/r28s/hostapd.log
+        echo "[$(date -u +%FT%TZ)] WARN: hostapd failed with requested config, retrying safe 20MHz 802.11n fallback" >> /var/log/r28s/hostapd.log
+        SAFE_MODE="${HW_MODE}"
         SAFE_CH=6
-        [ "${HW_MODE}" = "a" ] && SAFE_CH=36
-        cat > /etc/hostapd/r28s.conf <<EOF
-interface=${WIFI_IF}
-bridge=br-lan
-driver=nl80211
-ssid=${WIFI_SSID}
-country_code=${WIFI_COUNTRY}
-hw_mode=${HW_MODE}
-channel=${SAFE_CH}
-wmm_enabled=1
-ieee80211n=1
-auth_algs=1
-wpa=2
-wpa_passphrase=${WIFI_PASS}
-wpa_key_mgmt=WPA-PSK
-rsn_pairwise=CCMP
-EOF
-        chmod 0600 /etc/hostapd/r28s.conf
+        [ "${SAFE_MODE}" = "a" ] && SAFE_CH=36
+        write_safe_hostapd() {
+            local sm="$1" sc="$2"
+            {
+                echo "interface=${WIFI_IF}"
+                echo "bridge=br-lan"
+                echo "driver=nl80211"
+                echo "ssid=${WIFI_SSID}"
+                echo "country_code=${WIFI_COUNTRY}"
+                echo "hw_mode=${sm}"
+                echo "channel=${sc}"
+                echo "wmm_enabled=1"
+                echo "ieee80211n=1"
+                [ "${WIFI_HIDDEN}" = "true" ] && echo "ignore_broadcast_ssid=1"
+                [ "${WIFI_ISOLATE}" = "true" ] && echo "ap_isolate=1"
+                echo "auth_algs=1"
+                if [ "${WIFI_SEC}" = "open" ] || [ -z "${WIFI_PASS}" ]; then
+                    echo "wpa=0"
+                else
+                    echo "wpa=2"
+                    echo "wpa_passphrase=${WIFI_PASS}"
+                    echo "wpa_key_mgmt=WPA-PSK"
+                    echo "rsn_pairwise=CCMP"
+                fi
+            } > /etc/hostapd/r28s.conf
+            chmod 0600 /etc/hostapd/r28s.conf
+        }
+        write_safe_hostapd "${SAFE_MODE}" "${SAFE_CH}"
         if ! hostapd -B -P /run/hostapd-r28s.pid -f /var/log/r28s/hostapd.log /etc/hostapd/r28s.conf 2>>/var/log/r28s/hostapd.log; then
-            echo "[$(date -u +%FT%TZ)] ERROR: hostapd fallback also failed on ${WIFI_IF}" >> /var/log/r28s/hostapd.log
+            if [ "${SAFE_MODE}" = "a" ]; then
+                echo "[$(date -u +%FT%TZ)] WARN: 5 GHz fallback failed, retrying 2.4 GHz ch 6" >> /var/log/r28s/hostapd.log
+                write_safe_hostapd "g" "6"
+                hostapd -B -P /run/hostapd-r28s.pid -f /var/log/r28s/hostapd.log /etc/hostapd/r28s.conf 2>>/var/log/r28s/hostapd.log || \
+                    echo "[$(date -u +%FT%TZ)] ERROR: hostapd fallback also failed on ${WIFI_IF}" >> /var/log/r28s/hostapd.log
+            else
+                echo "[$(date -u +%FT%TZ)] ERROR: hostapd fallback also failed on ${WIFI_IF}" >> /var/log/r28s/hostapd.log
+            fi
         fi
     fi
 
@@ -307,6 +359,10 @@ if [ -f /run/udhcpc-wan.pid ]; then
     rm -f /run/udhcpc-wan.pid
 fi
 pkill -f "pppd call r28s-wan" 2>/dev/null || true
+for _pw in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f "pppd call r28s-wan" >/dev/null 2>&1 || break
+    sleep 0.5
+done
 
 # Configure WAN
 if ip link show "${WAN_IF}" >/dev/null 2>&1; then
@@ -318,28 +374,39 @@ if ip link show "${WAN_IF}" >/dev/null 2>&1; then
         static)
             ip addr flush dev "${WAN_IF}" 2>/dev/null || true
             if [ -n "${WAN_IP}" ]; then
-                ip addr add "${WAN_IP}" dev "${WAN_IF}"
+                WAN_IP_CIDR="${WAN_IP}"
+                [[ "${WAN_IP_CIDR}" == */* ]] || WAN_IP_CIDR="${WAN_IP_CIDR}/24"
+                ip addr add "${WAN_IP_CIDR}" dev "${WAN_IF}" || true
             fi
             if [ -n "${WAN_GW}" ]; then
-                ip route replace default via "${WAN_GW}" dev "${WAN_IF}"
+                ip route replace default via "${WAN_GW}" dev "${WAN_IF}" 2>/dev/null || \
+                    ip route replace default via "${WAN_GW}" dev "${WAN_IF}" onlink 2>/dev/null || true
             fi
             ;;
         pppoe)
+            ip addr flush dev "${WAN_IF}" 2>/dev/null || true
+            ip route del default dev "${WAN_IF}" 2>/dev/null || true
             mkdir -p /etc/ppp/peers
+            PPPOE_U_ESC="${PPPOE_USER//\\/\\\\}"; PPPOE_U_ESC="${PPPOE_U_ESC//\"/\\\"}"
+            PPPOE_P_ESC="${PPPOE_PASS//\\/\\\\}"; PPPOE_P_ESC="${PPPOE_P_ESC//\"/\\\"}"
             cat > /etc/ppp/peers/r28s-wan <<EOF
 plugin rp-pppoe.so ${WAN_IF}
-user "${PPPOE_USER}"
+unit 0
+user "${PPPOE_U_ESC}"
 noipdefault
 usepeerdns
 defaultroute
 replacedefaultroute
 persist
+holdoff 5
 maxfail 0
+lcp-echo-interval 20
+lcp-echo-failure 3
 mtu 1492
 mru 1492
 EOF
-            printf '"%s" * "%s" *\n' "${PPPOE_USER}" "${PPPOE_PASS}" > /etc/ppp/chap-secrets
-            printf '"%s" * "%s" *\n' "${PPPOE_USER}" "${PPPOE_PASS}" > /etc/ppp/pap-secrets
+            printf '"%s" * "%s" *\n' "${PPPOE_U_ESC}" "${PPPOE_P_ESC}" > /etc/ppp/chap-secrets
+            printf '"%s" * "%s" *\n' "${PPPOE_U_ESC}" "${PPPOE_P_ESC}" > /etc/ppp/pap-secrets
             chmod 0600 /etc/ppp/chap-secrets /etc/ppp/pap-secrets
             pppd call r28s-wan >/var/log/r28s/wan-pppoe.log 2>&1 &
             ;;
@@ -349,6 +416,7 @@ fi
 # Configure DNS + DHCP via dnsmasq
 DNS_REBIND="$(jq -r 'if .security.dns_rebind_protect == false then "false" else "true" end' "${CFG}" 2>/dev/null || echo "true")"
 mkdir -p /etc/dnsmasq.d
+DNS_COUNT=0
 {
     echo "# Generated by r28s-netapply"
     echo "interface=br-lan"
@@ -364,8 +432,23 @@ mkdir -p /etc/dnsmasq.d
     IFS=',' read -r -a dns_arr <<< "${WAN_DNS}"
     for s in "${dns_arr[@]}"; do
         s="${s// /}"
-        [ -n "${s}" ] && echo "server=${s}"
+        if [[ "${s}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            echo "server=${s}"
+            DNS_COUNT=$((DNS_COUNT + 1))
+        fi
     done
+    if [ "${DNS_COUNT}" -eq 0 ] && [ -s /run/r28s-wan-dns ]; then
+        while IFS= read -r s; do
+            if [[ "${s}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+                echo "server=${s}"
+                DNS_COUNT=$((DNS_COUNT + 1))
+            fi
+        done < /run/r28s-wan-dns
+    fi
+    if [ "${DNS_COUNT}" -eq 0 ]; then
+        echo "server=1.1.1.1"
+        echo "server=8.8.8.8"
+    fi
     echo "dhcp-range=${DHCP_START},${DHCP_END},12h"
     echo "dhcp-option=option:router,${LAN_IP}"
     echo "dhcp-option=option:dns-server,${LAN_IP}"
@@ -383,18 +466,35 @@ if id dnsmasq >/dev/null 2>&1; then
 fi
 
 if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/var/log/r28s/dnsmasq-test.log 2>&1; then
-    echo "[$(date -u +%FT%TZ)] ERROR: dnsmasq --test failed (see /var/log/r28s/dnsmasq-test.log)" >&2
-elif rc-service dnsmasq status >/dev/null 2>&1 || pgrep -f '/usr/sbin/dnsmasq' >/dev/null 2>&1; then
-    rc-service dnsmasq restart >/dev/null 2>&1 || true
+    echo "[$(date -u +%FT%TZ)] WARN: dnsmasq --test failed, quarantining optional blocklist files" >&2
+    for bf in /etc/dnsmasq.d/99-adblock.conf /etc/dnsmasq.d/r28s-dnsbl.conf /etc/dnsmasq.d/r28s-ids-dbl.conf /etc/dnsmasq.d/vpn-adblock.conf; do
+        [ -f "${bf}" ] && mv -f "${bf}" "${bf}.bad" 2>/dev/null || true
+    done
+fi
+if command -v dnsmasq >/dev/null 2>&1 && dnsmasq --test >/var/log/r28s/dnsmasq-test.log 2>&1; then
+    _dst="$(rc-service dnsmasq status 2>&1 || true)"
+    if printf '%s\n' "${_dst}" | grep -qi 'crashed'; then
+        rc-service dnsmasq zap >/dev/null 2>&1 || true
+    fi
+    if rc-service dnsmasq status >/dev/null 2>&1 || pgrep -f '/usr/sbin/dnsmasq' >/dev/null 2>&1; then
+        rc-service dnsmasq restart >/dev/null 2>&1 || true
+    else
+        rc-service dnsmasq start >/dev/null 2>&1 || true
+    fi
 else
-    rc-service dnsmasq start >/dev/null 2>&1 || true
+    echo "[$(date -u +%FT%TZ)] ERROR: dnsmasq --test failed (see /var/log/r28s/dnsmasq-test.log)" >&2
+fi
+
+# Refresh Zapret nftables if running (WAN iface may have changed)
+if pgrep -x nfqws >/dev/null 2>&1 && [ -x /usr/local/sbin/r28s-zapretctl ]; then
+    /usr/local/sbin/r28s-zapretctl apply >/dev/null 2>&1 || true
 fi
 
 # Update /etc/hosts for local router resolution
 cat > /etc/hosts <<EOF
 127.0.0.1 localhost ${HOSTNAME_VAL}
 ::1       localhost ${HOSTNAME_VAL}
-${LAN_IP} ${HOSTNAME_VAL} r28s.lan
+${LAN_IP} ${HOSTNAME_VAL} nanocore.lan r28s.lan
 EOF
 
 # Keep sysctl router tuning applied
@@ -406,10 +506,10 @@ if [ -w /dev/console ]; then
     {
         echo ""
         echo "=================================================="
-        echo "  R28S-OS Ready (${HOSTNAME_VAL})"
+        echo "  NanoCore OS Ready (${HOSTNAME_VAL})"
         echo "  LAN (br-lan / ${LAN_IF}): http://${LAN_IP}/"
         echo "  WAN (${WAN_IF}): ${WAN_CUR:-pending}"
-        echo "  WebUI login: admin / r28s-admin"
+        echo "  WebUI login: admin / nanocore-admin"
         echo "  SSH login:   root (без пароля)"
         echo "=================================================="
         echo ""

@@ -1,0 +1,106 @@
+name: CI Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  checks:
+    name: Go, Shell, JS & Static Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Go vet & race tests
+        working-directory: custom-os/webui
+        run: |
+          go vet ./...
+          go test -race -v ./...
+
+      - name: Shell syntax checks (bash -n)
+        run: |
+          set -euo pipefail
+          for f in custom-os/build-os.sh custom-os/scripts/*.sh custom-os/overlay/etc/init.d/* custom-os/overlay/usr/local/sbin/* custom-os/overlay/etc/periodic/*/*; do
+            [ -f "$f" ] || continue
+            echo "Checking $f"
+            bash -n "$f"
+          done
+
+      - name: JavaScript syntax checks
+        run: |
+          set -euo pipefail
+          for f in custom-os/webui/ui/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+      - name: LF, JSON, BusyBox mktemp & regression guards
+        run: |
+          python3 - <<'PYEOF'
+          import json, pathlib, re, sys
+
+          root = pathlib.Path(".")
+          errors = []
+
+          script_paths = (
+              list((root / "custom-os/scripts").glob("*.sh"))
+              + [root / "custom-os/build-os.sh", root / "custom-os/config/boot/boot.cmd"]
+              + [p for p in (root / "custom-os/overlay/etc/init.d").glob("*") if p.is_file()]
+              + [p for p in (root / "custom-os/overlay/usr/local/sbin").glob("*") if p.is_file()]
+              + [p for p in (root / "custom-os/overlay/etc/periodic").rglob("*") if p.is_file()]
+              + list((root / "custom-os/overlay/etc/sysctl.d").glob("*"))
+          )
+          mktemp_re = re.compile(r"mktemp[^\n]*XXXXXX[^\"'\s)]")
+          for p in script_paths:
+              data = p.read_bytes()
+              if b"\r" in data:
+                  errors.append(f"CRLF found: {p}")
+              txt = data.decode("utf-8", errors="replace")
+              for ln in txt.splitlines():
+                  if ln.lstrip().startswith("#") or "mktemp[^" in ln:
+                      continue
+                  if mktemp_re.search(ln):
+                      errors.append(f"BusyBox mktemp suffix found: {p}")
+
+          for jp in [
+              root / "custom-os/overlay/etc/r28s/config.default.json",
+              root / "custom-os/overlay/etc/docker/daemon.json",
+          ]:
+              data = jp.read_bytes()
+              if b"\r" in data:
+                  errors.append(f"CRLF found: {jp}")
+              json.loads(data.decode("utf-8"))
+
+          daemon = json.loads((root / "custom-os/overlay/etc/docker/daemon.json").read_text(encoding="utf-8"))
+          if daemon.get("ip-forward-no-drop") is not True:
+              errors.append("daemon.json missing ip-forward-no-drop: true")
+
+          for sp in [
+              root / "custom-os/overlay/usr/local/sbin/r28s-adblock",
+              root / "custom-os/overlay/usr/local/sbin/r28s-secfeeds",
+          ]:
+              if re.search(r"sort[^|]*\|\s*head", sp.read_text(encoding="utf-8")):
+                  errors.append(f"pipefail sort|head found: {sp}")
+
+          if errors:
+              for e in errors:
+                  print("ERROR:", e, file=sys.stderr)
+              sys.exit(1)
+          print(f"All static checks passed ({len(script_paths)} scripts/configs verified).")
+          PYEOF

@@ -197,10 +197,17 @@ android_log_tail() {
 save_image_cfg() {
     local img="$1" tmp
     [ -n "${img}" ] || return 0
-    tmp="$(mktemp /tmp/r28s-cfg.XXXXXX)"
-    jq --arg img "${img}" '.android.image = $img' "${CFG}" > "${tmp}"
-    mv -f "${tmp}" /etc/r28s/config.json
-    chmod 0600 /etc/r28s/config.json
+    (
+        exec 9>/run/r28s-cfg.lock
+        flock -w 10 9 || exit 0
+        tmp="$(mktemp /tmp/r28s-cfg.XXXXXX)"
+        if jq --arg img "${img}" '.android.image = $img' "${CFG}" > "${tmp}"; then
+            chmod 0600 "${tmp}"
+            mv -f "${tmp}" /etc/r28s/config.json
+        else
+            rm -f "${tmp}"
+        fi
+    ) || true
     CFG="/etc/r28s/config.json"
 }
 
@@ -358,7 +365,7 @@ cmd_adb_keepalive() {
 android_root_sh() {
     # Redroid userdebug images run adbd as root or support `su 0`
     local script="$1"
-    adb -s "${ADB_TARGET}" shell "${script}" 2>/dev/null || true
+    timeout 8 adb -s "${ADB_TARGET}" shell "${script}" 2>/dev/null || true
 }
 
 android_bridge_name() {
@@ -791,6 +798,13 @@ _import_bundled_image() {
 
     fifo="/run/r28s-zpipe.$$"
     tmp_load_log="$(mktemp /tmp/r28s-dload.XXXXXX)"
+    zstd_pid=""
+    load_pid=""
+    trap '
+        [ -n "${zstd_pid}" ] && kill "${zstd_pid}" 2>/dev/null || true
+        [ -n "${load_pid}" ] && kill "${load_pid}" 2>/dev/null || true
+        rm -f "${fifo}" "${tmp_load_log}"
+    ' RETURN
     rm -f "${fifo}"
     mkfifo "${fifo}"
 
@@ -823,8 +837,12 @@ _import_bundled_image() {
         elapsed="$(( now_ts - start_ts ))"
         [ "${elapsed}" -lt 1 ] && elapsed=1
 
-        if kill -0 "${zstd_pid}" 2>/dev/null && [ -r "/proc/${zstd_pid}/fdinfo/0" ]; then
-            cur_pos="$(awk '/^pos:/ {print $2; exit}' "/proc/${zstd_pid}/fdinfo/0" 2>/dev/null || echo 0)"
+        if kill -0 "${zstd_pid}" 2>/dev/null; then
+            if [ -r "/proc/${zstd_pid}/fdinfo/0" ]; then
+                cur_pos="$(awk '/^pos:/ {print $2; exit}' "/proc/${zstd_pid}/fdinfo/0" 2>/dev/null || echo 0)"
+            else
+                cur_pos=0
+            fi
             case "${cur_pos}" in ''|*[!0-9]*) cur_pos=0 ;; esac
             cur_pos="$((10#${cur_pos}))"
             [ "${cur_pos}" -gt "${total_bytes}" ] && cur_pos="${total_bytes}"
@@ -861,6 +879,15 @@ _import_bundled_image() {
             prev_pos="${cur_pos}"
             set_op_state "loading" "Распаковка образа Android (${raw_pct}%)" "${bar_pct}" "import" "${done_mb} / ${total_mb} МБ • ${speed_txt} • осталось ${eta_txt}"
         else
+            # Check if zstd exited early with failure before EOF (prevents FIFO deadlock)
+            local z_chk=0
+            if [ "${prev_pos}" -lt "$(( total_bytes * 95 / 100 ))" ]; then
+                wait "${zstd_pid}" 2>/dev/null || z_chk=$?
+                if [ "${z_chk}" -ne 0 ]; then
+                    kill "${load_pid}" 2>/dev/null || true
+                    break
+                fi
+            fi
             # zstd finished streaming; docker load is verifying diffIDs & committing layers to overlay2
             [ "${commit_pct}" -lt 96 ] && commit_pct="$(( commit_pct + 1 ))"
             set_op_state "loading" "Проверка слоёв и запись в Docker (overlay2)..." "${commit_pct}" "commit" "${total_mb} / ${total_mb} МБ • финализация"
@@ -868,11 +895,17 @@ _import_bundled_image() {
     done
 
     local z_rc=0 l_rc=0 load_err=""
+    if kill -0 "${zstd_pid}" 2>/dev/null; then
+        kill "${zstd_pid}" 2>/dev/null || true
+    fi
     wait "${zstd_pid}" 2>/dev/null || z_rc=$?
     wait "${load_pid}" 2>/dev/null || l_rc=$?
+    zstd_pid=""
+    load_pid=""
     cat "${tmp_load_log}" >> "${START_LOG}" 2>/dev/null || true
     load_err="$(tr -d '\r' < "${tmp_load_log}" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1 || true)"
     rm -f "${fifo}" "${tmp_load_log}"
+    trap - RETURN
 
     if [ "${z_rc}" -ne 0 ] || [ "${l_rc}" -ne 0 ] || ! docker image inspect "${image}" >/dev/null 2>&1; then
         echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] docker load failed (z_rc=${z_rc}, l_rc=${l_rc}): ${load_err}" >>"${START_LOG}"
@@ -1131,9 +1164,10 @@ cmd_restart() {
 
 cmd_reset() {
     stop_op_worker
-    if command -v docker >/dev/null 2>&1 && docker inspect "${CONTAINER}" >/dev/null 2>&1; then
-        docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
+    if command -v docker >/dev/null 2>&1 && timeout 5 docker inspect "${CONTAINER}" >/dev/null 2>&1; then
+        timeout 15 docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
     fi
+    ip rule del fwmark 0x28 table 280 2>/dev/null || true
     rm -rf "${DATA_DIR:?}"/*
     cmd_status
 }
@@ -1145,7 +1179,7 @@ _install_microg_inner() {
 
     if [ ! -s "${gms_apk}" ] || [ ! -s "${vending_apk}" ]; then
         set_op_state "installing" "Скачивание APK microG..." 65 "microg_dl" ""
-        meta="$(curl -fSL --retry 3 --connect-timeout 20 -H 'User-Agent: r28s-os/2.1' \
+        meta="$(curl -fSL --retry 2 --connect-timeout 15 --max-time 30 -H 'User-Agent: nanocore-os/3.0' \
             'https://api.github.com/repos/microg/GmsCore/releases/latest')" || {
                 set_op_state "error" "Не удалось загрузить microG с GitHub (нет встроенных APK и нет доступа в интернет)." 0 "error" ""
                 echo "Не удалось загрузить microG с GitHub (нет встроенных APK и нет доступа в интернет)." >&2
@@ -1153,12 +1187,23 @@ _install_microg_inner() {
             }
         gms_url="$(printf '%s' "${meta}" | jq -r '.assets[] | select(.name | test("^com\\.google\\.android\\.gms-[0-9]+\\.apk$")) | .browser_download_url' | head -n1)"
         vending_url="$(printf '%s' "${meta}" | jq -r '.assets[] | select(.name | test("^com\\.android\\.vending-[0-9]+\\.apk$")) | .browser_download_url' | head -n1)"
-        [ -n "${gms_url}" ] || { echo "Could not find microG GmsCore APK URL" >&2; return 1; }
-        [ -n "${vending_url}" ] || { echo "Could not find microG Companion (FakeStore) APK URL" >&2; return 1; }
+        if [ -z "${gms_url}" ] || [ -z "${vending_url}" ]; then
+            set_op_state "error" "Не найдены ссылки загрузки microG APK в релизе GitHub." 0 "error" ""
+            echo "Could not find microG APK URLs" >&2
+            return 1
+        fi
 
-        curl -fSL --retry 3 --connect-timeout 30 -o "${gms_apk}.tmp" "${gms_url}"
+        if ! curl -fSL --retry 2 --connect-timeout 15 --max-time 60 -o "${gms_apk}.tmp" "${gms_url}"; then
+            rm -f "${gms_apk}.tmp"
+            set_op_state "error" "Не удалось скачать microG GmsCore APK." 0 "error" ""
+            return 1
+        fi
         mv -f "${gms_apk}.tmp" "${gms_apk}"
-        curl -fSL --retry 3 --connect-timeout 30 -o "${vending_apk}.tmp" "${vending_url}"
+        if ! curl -fSL --retry 2 --connect-timeout 15 --max-time 60 -o "${vending_apk}.tmp" "${vending_url}"; then
+            rm -f "${vending_apk}.tmp"
+            set_op_state "error" "Не удалось скачать microG FakeStore APK." 0 "error" ""
+            return 1
+        fi
         mv -f "${vending_apk}.tmp" "${vending_apk}"
     fi
 
@@ -1219,14 +1264,27 @@ cmd_worker_reinstall() {
     trap 'release_op_pid' EXIT
 
     ensure_rw_rootfs
+    # Verify offline bundle or WAN availability BEFORE deleting the working image/container
+    local has_bundle=0 has_wan=0
+    if bundled_seed_matches "${image}"; then
+        has_bundle=1
+    elif timeout 5 curl -fsI https://registry-1.docker.io/v2/ >/dev/null 2>&1; then
+        has_wan=1
+    fi
+    if [ "${has_bundle}" -eq 0 ] && [ "${has_wan}" -eq 0 ]; then
+        set_op_state "error" "Нет встроенного офлайн-архива образа и нет доступа к Docker Hub — существующая система Android сохранена." 0 "error" ""
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Aborting reinstall: no offline bundle and no WAN access." >>"${START_LOG}"
+        exit 1
+    fi
+
     set_op_state "loading" "Подготовка к переустановке системы Android..." 2 "docker" ""
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Reinstalling Android system (${image})..." >>"${START_LOG}"
 
-    docker rm -f "${CONTAINER}" >>"${START_LOG}" 2>&1 || true
-    docker rmi -f "${image}" >>"${START_LOG}" 2>&1 || true
-    docker image prune -f >>"${START_LOG}" 2>&1 || true
+    timeout 15 docker rm -f "${CONTAINER}" >>"${START_LOG}" 2>&1 || true
+    timeout 30 docker rmi -f "${image}" >>"${START_LOG}" 2>&1 || true
+    timeout 30 docker image prune -f >>"${START_LOG}" 2>&1 || true
 
-    if bundled_seed_matches "${image}"; then
+    if [ "${has_bundle}" -eq 1 ]; then
         _import_bundled_image "${image}" 0 0 || exit 1
     else
         set_op_state "pulling" "Загрузка образа ${image}..." 15 "import" ""
@@ -1440,11 +1498,11 @@ cmd_route_sync() {
         return 0
     fi
 
-    if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    if ! command -v docker >/dev/null 2>&1 || ! timeout 5 docker info >/dev/null 2>&1; then
         ip rule del fwmark 0x28 table 280 2>/dev/null || true
         return 0
     fi
-    if [ "$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)" != "running" ]; then
+    if [ "$(timeout 5 docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)" != "running" ]; then
         ip rule del fwmark 0x28 table 280 2>/dev/null || true
         return 0
     fi
@@ -1455,7 +1513,7 @@ cmd_route_sync() {
     fi
 
     local tun_if tun_tbl br_if
-    tun_if="$(adb -s "${ADB_TARGET}" shell "ip -o link show | awk -F': ' '\$2 ~ /^tun/ {print \$2; exit}'" 2>/dev/null | tr -d '\r' || true)"
+    tun_if="$(timeout 5 adb -s "${ADB_TARGET}" shell "ip -o link show | awk -F': ' '\$2 ~ /^tun/ {print \$2; exit}'" 2>/dev/null | tr -d '\r' || true)"
     if [ -z "${tun_if}" ]; then
         # No VPN active inside Android yet; remove host fwmark rule so LAN doesn't blackhole
         ip rule del fwmark 0x28 table 280 2>/dev/null || true
@@ -1464,8 +1522,8 @@ cmd_route_sync() {
     fi
 
     # Resolve Android netd routing table corresponding to tun_if
-    tun_tbl="$(adb -s "${ADB_TARGET}" shell "ip route show table all | awk '/default .* dev ${tun_if} / {for(i=1;i<=NF;i++) if(\$i==\"table\") {print \$(i+1); exit}}'" 2>/dev/null | tr -d '\r' || true)"
-    [ -n "${tun_tbl}" ] || tun_tbl="$(adb -s "${ADB_TARGET}" shell "ip rule show | awk '/lookup ${tun_if}|oif ${tun_if}/ {for(i=1;i<=NF;i++) if(\$i==\"lookup\") {print \$(i+1); exit}}'" 2>/dev/null | tr -d '\r' || true)"
+    tun_tbl="$(timeout 5 adb -s "${ADB_TARGET}" shell "ip route show table all | awk '/default .* dev ${tun_if} / {for(i=1;i<=NF;i++) if(\$i==\"table\") {print \$(i+1); exit}}'" 2>/dev/null | tr -d '\r' || true)"
+    [ -n "${tun_tbl}" ] || tun_tbl="$(timeout 5 adb -s "${ADB_TARGET}" shell "ip rule show | awk '/lookup ${tun_if}|oif ${tun_if}/ {for(i=1;i<=NF;i++) if(\$i==\"lookup\") {print \$(i+1); exit}}'" 2>/dev/null | tr -d '\r' || true)"
 
     android_root_sh "sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1; \
         iptables -t nat -C POSTROUTING -o ${tun_if} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o ${tun_if} -j MASQUERADE; \
@@ -1473,13 +1531,16 @@ cmd_route_sync() {
         iptables -C FORWARD -i ${tun_if} -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -i ${tun_if} -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT; \
         ip rule del pref 50 from 192.168.0.0/16 2>/dev/null || true; \
         ip rule del pref 51 from 10.0.0.0/8 2>/dev/null || true; \
+        ip rule del pref 52 from 172.16.0.0/12 2>/dev/null || true; \
         if [ -n '${tun_tbl}' ]; then \
             ip rule add pref 50 from 192.168.0.0/16 lookup ${tun_tbl}; \
             ip rule add pref 51 from 10.0.0.0/8 lookup ${tun_tbl}; \
+            ip rule add pref 52 from 172.16.0.0/12 lookup ${tun_tbl}; \
         else \
             ip route replace default dev ${tun_if} table 280; \
             ip rule add pref 50 from 192.168.0.0/16 lookup 280; \
             ip rule add pref 51 from 10.0.0.0/8 lookup 280; \
+            ip rule add pref 52 from 172.16.0.0/12 lookup 280; \
         fi" >/dev/null
 
     br_if="$(android_bridge_name)"
@@ -1493,18 +1554,26 @@ cmd_route_sync() {
 
 cmd_route_set() {
     local en="$1" mode="${2:-all}" ips_csv="${3:-}"
-    local tmp ips_json
-    tmp="$(mktemp /tmp/r28s-cfg.XXXXXX)"
+    local ips_json
     if [ -n "${ips_csv}" ]; then
         ips_json="$(printf '%s' "${ips_csv}" | jq -R 'split(",") | map(gsub("^\\s+|\\s+$";"")) | map(select(length > 0))')"
     else
         ips_json="[]"
     fi
-    jq --argjson en "${en}" --arg mode "${mode}" --argjson ips "${ips_json}" \
-        '.android.route_enabled = $en | .android.route_mode = $mode | .android.route_ips = $ips' \
-        "${CFG}" > "${tmp}"
-    mv -f "${tmp}" /etc/r28s/config.json
-    chmod 0600 /etc/r28s/config.json
+    (
+        exec 9>/run/r28s-cfg.lock
+        flock -w 10 9 || exit 0
+        local tmp
+        tmp="$(mktemp /tmp/r28s-cfg.XXXXXX)"
+        if jq --argjson en "${en}" --arg mode "${mode}" --argjson ips "${ips_json}" \
+            '.android.route_enabled = $en | .android.route_mode = $mode | .android.route_ips = $ips' \
+            "${CFG}" > "${tmp}"; then
+            chmod 0600 "${tmp}"
+            mv -f "${tmp}" /etc/r28s/config.json
+        else
+            rm -f "${tmp}"
+        fi
+    ) || true
     CFG="/etc/r28s/config.json"
     /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
     cmd_route_sync --quiet || true

@@ -19,8 +19,8 @@ mkdir -p "${WEBUI_ART}"
 
 cd "${WEBUI_SRC}"
 go vet ./...
-go test -v ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "${WEBUI_ART}/r28s-webui" .
+go test -race -v ./...
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.appVersion=${OS_VER}" -o "${WEBUI_ART}/r28s-webui" .
 chmod 0755 "${WEBUI_ART}/r28s-webui"
 (cd "${WEBUI_ART}" && sha256sum r28s-webui > r28s-webui.sha256)
 

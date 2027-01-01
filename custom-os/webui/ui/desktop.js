@@ -1,6 +1,6 @@
 "use strict";
 
-/* R28S-OS v2.0.0 — Classic Desktop OS, File Manager, Terminal, Task Manager & First-Run Setup Wizard */
+/* NanoCore OS v3.0.0 — Classic Desktop OS, File Manager, Terminal, Task Manager & First-Run Setup Wizard */
 (function () {
   const BUILTIN_APPS = [
     { id: "dash", title: "Дашборд", icon: "📊", kind: "tab", tab: "dash", pinned: true },
@@ -27,19 +27,44 @@
   ];
 
   const TIMEZONES = [
+    "UTC",
     "Europe/Moscow",
     "Europe/Kaliningrad",
     "Europe/Samara",
     "Asia/Yekaterinburg",
+    "Asia/Omsk",
     "Asia/Novosibirsk",
     "Asia/Krasnoyarsk",
     "Asia/Irkutsk",
+    "Asia/Yakutsk",
     "Asia/Vladivostok",
+    "Asia/Kamchatka",
     "Europe/Kyiv",
     "Europe/Minsk",
     "Asia/Almaty",
+    "Asia/Tashkent",
+    "Europe/London",
+    "Europe/Dublin",
+    "Europe/Lisbon",
+    "Europe/Paris",
     "Europe/Berlin",
-    "UTC",
+    "Europe/Madrid",
+    "Europe/Rome",
+    "Europe/Warsaw",
+    "Europe/Istanbul",
+    "Asia/Dubai",
+    "Asia/Kolkata",
+    "Asia/Bangkok",
+    "Asia/Singapore",
+    "Asia/Shanghai",
+    "Asia/Tokyo",
+    "Asia/Seoul",
+    "Australia/Sydney",
+    "America/New_York",
+    "America/Chicago",
+    "America/Denver",
+    "America/Los_Angeles",
+    "America/Sao_Paulo",
   ];
 
   let prefs = {
@@ -71,7 +96,7 @@
 
   function showToast(msg, isErr) {
     if (typeof window.toast === "function") window.toast(msg, isErr);
-    else console[isErr ? "error" : "log"]("[R28S]", msg);
+    else console[isErr ? "error" : "log"]("[NanoCore]", msg);
   }
 
   async function req(url, opts) {
@@ -84,7 +109,7 @@
     const d = prefs.desktop || {};
     const wp = d.wallpaper || "aurora";
     WALLPAPERS.forEach((w) => dv.classList.remove("wp-" + w.id));
-    if (wp === "custom" && d.custom_wallpaper) {
+    if (wp === "custom" && d.custom_wallpaper && /^\/api\/desktop\/wallpaper(\?[A-Za-z0-9_=&.-]*)?$/.test(d.custom_wallpaper)) {
       dv.style.backgroundImage = `url("${d.custom_wallpaper}")`;
     } else {
       dv.style.backgroundImage = "";
@@ -120,7 +145,7 @@
   }
 
   async function updateTray() {
-    if (!desktopActive) return;
+    if (!desktopActive || document.hidden) return;
     try {
       const sys = await req("/api/sysinfo");
       window.lastSys = sys;
@@ -132,7 +157,7 @@
       if (tr) tr.textContent = `RAM ${ram}%`;
     } catch (_) {}
     try {
-      const vc = await req("/api/vpnclient/live");
+      const vc = await req("/api/vpnclient/state");
       const tv = byId("tray-vpn");
       if (tv) {
         const on = !!(vc && vc.running);
@@ -283,6 +308,11 @@
         box.querySelectorAll(".desk-icon").forEach((n) => n.classList.toggle("selected", n.dataset.key === it.key));
       };
       el.ondblclick = (ev) => { ev.stopPropagation(); openItem(); };
+      el.onpointerup = (ev) => {
+        if (ev.pointerType === "touch" && !ev.defaultPrevented && el.dataset.justDragged !== "1") {
+          openItem();
+        }
+      };
       el.oncontextmenu = (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -340,6 +370,9 @@
         const onUp = () => {
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          el.dataset.justDragged = moved ? "1" : "0";
+          setTimeout(() => { el.dataset.justDragged = "0"; }, 50);
           if (moved) {
             if (!prefs.desktop) prefs.desktop = {};
             if (!prefs.desktop.icons_pos) prefs.desktop.icons_pos = {};
@@ -349,6 +382,7 @@
         };
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
       };
 
       box.appendChild(el);
@@ -358,8 +392,13 @@
   function openShortcut(sc) {
     if (!sc) return;
     if (sc.target_type === "app") openApp(sc.target);
-    else if (sc.target_type === "url") window.open(sc.target, "_blank", "noopener");
-    else if (sc.target_type === "path") openApp("files", { path: sc.target });
+    else if (sc.target_type === "url") {
+      if (/^https?:\/\//i.test(String(sc.target || "").trim())) {
+        window.open(String(sc.target).trim(), "_blank", "noopener");
+      } else {
+        showToast("Небезопасный URL ярлыка", true);
+      }
+    } else if (sc.target_type === "path") openApp("files", { path: sc.target });
   }
 
   function openFileSmart(ent) {
@@ -387,6 +426,17 @@
     }
   }
 
+  function focusTopVisibleWindow() {
+    let bestId = null;
+    let bestZ = -1;
+    windows.forEach((win, id) => {
+      if (win.minimized) return;
+      const z = Number(win.el.style.zIndex || 0);
+      if (z > bestZ) { bestZ = z; bestId = id; }
+    });
+    if (bestId) focusWindow(bestId);
+  }
+
   function minimizeWindow(winId) {
     const w = windows.get(winId);
     if (!w) return;
@@ -394,6 +444,7 @@
     w.el.classList.add("minimized");
     w.el.classList.remove("focused");
     if (w.pill) w.pill.classList.remove("active");
+    focusTopVisibleWindow();
   }
 
   function toggleMaximizeWindow(winId) {
@@ -415,6 +466,7 @@
   function closeWindow(winId) {
     const w = windows.get(winId);
     if (!w) return;
+    if (typeof w.canClose === "function" && !w.canClose()) return;
     if (typeof w.onClose === "function") {
       try { w.onClose(); } catch (_) {}
     }
@@ -422,6 +474,7 @@
     w.el.remove();
     if (w.pill) w.pill.remove();
     windows.delete(winId);
+    focusTopVisibleWindow();
   }
 
   function createWindow(opts) {
@@ -451,7 +504,7 @@
 
     el.innerHTML = `
       <div class="win-bar">
-        <div class="win-title"><span>${opts.icon || "🗔"}</span><span>${escHtml(opts.title)}</span></div>
+        <div class="win-title"><span>${escHtml(opts.icon || "🗔")}</span><span>${escHtml(opts.title)}</span></div>
         <div class="win-ctrls">
           <button type="button" class="win-btn min" title="Свернуть">—</button>
           <button type="button" class="win-btn max" title="Развернуть">□</button>
@@ -469,7 +522,7 @@
     const pill = document.createElement("button");
     pill.type = "button";
     pill.className = "task-pill active";
-    pill.innerHTML = `<span>${opts.icon || "🗔"}</span><span>${escHtml(opts.title)}</span>`;
+    pill.innerHTML = `<span>${escHtml(opts.icon || "🗔")}</span><span>${escHtml(opts.title)}</span>`;
     pill.onclick = () => {
       const cur = windows.get(winId);
       if (!cur) return;
@@ -479,10 +532,10 @@
     const tasksBar = byId("desk-tasks");
     if (tasksBar) tasksBar.appendChild(pill);
 
-    const winObj = { id: winId, el, body, pill, minimized: false, maximized: false, reparentTab: opts.reparentTab || null, onClose: opts.onClose || null };
+    const winObj = { id: winId, el, body, pill, minimized: false, maximized: false, reparentTab: opts.reparentTab || null, onClose: opts.onClose || null, canClose: opts.canClose || null };
     windows.set(winId, winObj);
 
-    el.onpointerdown = () => focusWindow(winId);
+    el.onpointerdown = () => { if (!el.classList.contains("focused")) focusWindow(winId); };
     el.querySelector(".win-btn.min").onclick = (e) => { e.stopPropagation(); minimizeWindow(winId); };
     el.querySelector(".win-btn.max").onclick = (e) => { e.stopPropagation(); toggleMaximizeWindow(winId); };
     el.querySelector(".win-btn.close").onclick = (e) => { e.stopPropagation(); closeWindow(winId); };
@@ -490,6 +543,7 @@
 
     // Drag window
     bar.onpointerdown = (ev) => {
+      ev.stopPropagation();
       if (ev.target.closest(".win-btn") || winObj.maximized) return;
       focusWindow(winId);
       const sx = ev.clientX;
@@ -500,30 +554,44 @@
         el.style.left = Math.max(0, Math.min(ol + me.clientX - sx, window.innerWidth - 120)) + "px";
         el.style.top = Math.max(0, Math.min(ot + me.clientY - sy, window.innerHeight - 80)) + "px";
       };
-      const onUp = () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     };
 
     // Resize window
     rz.onpointerdown = (ev) => {
       ev.stopPropagation();
+      focusWindow(winId);
       if (winObj.maximized) return;
       const sx = ev.clientX;
       const sy = ev.clientY;
       const ow = el.offsetWidth;
       const oh = el.offsetHeight;
+      const maxW = Math.max(320, window.innerWidth - el.offsetLeft - 8);
+      const maxH = Math.max(220, window.innerHeight - el.offsetTop - 52);
       const onMove = (me) => {
-        el.style.width = Math.max(320, Math.min(ow + me.clientX - sx, window.innerWidth - 16)) + "px";
-        el.style.height = Math.max(220, Math.min(oh + me.clientY - sy, window.innerHeight - 54)) + "px";
+        el.style.width = Math.max(320, Math.min(ow + me.clientX - sx, maxW)) + "px";
+        el.style.height = Math.max(220, Math.min(oh + me.clientY - sy, maxH)) + "px";
       };
-      const onUp = () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     };
 
     byId("desk-windows").appendChild(el);
     focusWindow(winId);
+    if (typeof opts.onInit === "function") opts.onInit(winObj);
     return winObj;
   }
 
@@ -558,6 +626,12 @@
 
   /* ==================== APP 1: FILE MANAGER ==================== */
   function openFileManager(startPath) {
+    if (windows.has("files")) {
+      const existing = windows.get("files");
+      focusWindow("files");
+      if (startPath && typeof existing.fmLoadDir === "function") existing.fmLoadDir(startPath);
+      return;
+    }
     let curPath = startPath || "/root/Desktop";
     let selEntry = null;
     const w = createWindow({
@@ -566,7 +640,6 @@
       icon: "📁",
       width: 900,
       height: 560,
-      onReuse: () => { if (startPath) loadDir(startPath); },
     });
     w.body.innerHTML = `
       <div class="fm-wrap">
@@ -616,8 +689,8 @@
         const parts = [];
         const walk = (arr, isUsb) => {
           (arr || []).forEach((d) => {
-            const u = isUsb || d.tran === "usb" || d.rm === true || d.rm === "1";
-            if (u && d.type === "part") parts.push(d);
+            const u = isUsb || d.tran === "usb" || d.rm === true || d.rm === 1 || d.rm === "1";
+            if (u && (d.type === "part" || (d.type === "disk" && (!d.children || !d.children.length) && d.fstype))) parts.push(d);
             if (d.children) walk(d.children, u);
           });
         };
@@ -716,10 +789,22 @@
             b.onclick = (e) => { e.stopPropagation(); fn(); };
             acts.appendChild(b);
           };
-          if (!ent.is_dir) {
+          if (ent.is_dir) {
+            mkBtn("📂", "Открыть", "", () => loadDir(ent.path));
+          } else {
             mkBtn("✎", "Редактировать", "", () => openApp("editor", { path: ent.path }));
             mkBtn("⬇", "Скачать", "", () => window.open("/api/fs/download?path=" + encodeURIComponent(ent.path), "_blank"));
           }
+          mkBtn("Ab", "Переименовать", "", async () => {
+            const nv = prompt("Новое имя:", ent.name);
+            if (!nv || nv === ent.name) return;
+            const parent = ent.path.replace(/\/[^/]+$/, "");
+            try {
+              await req("/api/fs/rename", { method: "POST", body: { from: ent.path, to: parent + "/" + nv.trim() } });
+              loadDir(curPath);
+              if (curPath === "/root/Desktop") loadDesktopIcons();
+            } catch (e) { showToast(e.message, true); }
+          });
           mkBtn("⧉", "Копировать", "", () => { fmClipboard = { mode: "copy", path: ent.path }; q("#fm-paste").classList.remove("hidden"); showToast("Скопировано: " + ent.name); });
           mkBtn("×", "Удалить", "danger", async () => {
             if (!confirm("Удалить «" + ent.name + "»?")) return;
@@ -769,7 +854,7 @@
     q("#fm-shortcut").onclick = async () => {
       const name = prompt("Название ярлыка:");
       if (!name) return;
-      const target = prompt("Цель (URL https://..., путь /etc/... или id: dash/vpn/android/net/sec/terminal):", "https://");
+      const target = (prompt("Цель (URL https://..., путь /etc/... или id: dash/vpn/android/net/sec/terminal):", "https://") || "").trim();
       if (!target) return;
       const tType = /^https?:\/\//.test(target) ? "url" : (target.startsWith("/") ? "path" : "app");
       try {
@@ -782,6 +867,10 @@
       if (!fmClipboard) return;
       const base = fmClipboard.path.split("/").pop();
       const dst = (curPath === "/" ? "" : curPath) + "/" + base;
+      if (dst === fmClipboard.path) {
+        showToast("Файл уже находится в этой папке", true);
+        return;
+      }
       try {
         if (window.R28SProgress) {
           await window.R28SProgress.run(
@@ -832,12 +921,19 @@
       e.target.value = "";
     };
 
+    w.fmLoadDir = loadDir;
     loadDir(curPath);
     loadUSB();
   }
 
   /* ==================== APP 2: TEXT EDITOR ==================== */
   function openTextEditor(startPath) {
+    if (windows.has("editor")) {
+      const existing = windows.get("editor");
+      focusWindow("editor");
+      if (startPath && typeof existing.edLoadFile === "function") existing.edLoadFile(startPath);
+      return;
+    }
     let curPath = startPath || "/root/Desktop/note.txt";
     let dirty = false;
     const w = createWindow({
@@ -846,7 +942,7 @@
       icon: "📝",
       width: 760,
       height: 520,
-      onReuse: () => { if (startPath) loadFile(startPath); },
+      canClose: () => !dirty || confirm("В Блокноте есть несохранённые изменения. Закрыть без сохранения?"),
     });
     w.body.innerHTML = `
       <div class="ed-wrap">
@@ -903,6 +999,7 @@
         saveFile();
       }
     };
+    w.edLoadFile = loadFile;
     if (startPath) loadFile(startPath);
   }
 
@@ -914,16 +1011,28 @@
       90: "#94a3b8", 91: "#fca5a5", 92: "#86efac", 93: "#fde047",
       94: "#93c5fd", 95: "#d8b4fe", 96: "#67e8f9", 97: "#fff",
     };
-    const parts = escHtml(text.replace(/\r/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, (seq) => {
-      if (seq.endsWith("m")) return seq;
-      return "";
-    })).split(/(\x1b\[[0-9;]*m)/);
+    // Strip OSC sequences and normalize CR/BS on current line
+    let cleaned = text
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, (seq) => (seq.endsWith("m") ? seq : ""));
+    const lines = cleaned.split("\n").map((line) => {
+      let buf = "";
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === "\r") buf = "";
+        else if (ch === "\x08") buf = buf.slice(0, -1);
+        else buf += ch;
+      }
+      return buf;
+    });
+    const parts = escHtml(lines.join("\n")).split(/(\x1b\[[0-9;]*m)/);
     let open = false;
     let out = "";
     for (const p of parts) {
       if (p.startsWith("\x1b[")) {
         const codes = p.slice(2, -1).split(";").map(Number);
         if (open) { out += "</span>"; open = false; }
+        if (codes.includes(38) || codes.includes(48)) continue;
         const c = codes.find((x) => colors[x]);
         if (c) { out += `<span style="color:${colors[c]}">`; open = true; }
       } else {
@@ -935,9 +1044,16 @@
   }
 
   function openTerminal() {
+    if (windows.has("terminal")) {
+      focusWindow("terminal");
+      return;
+    }
     let sessId = null;
     let es = null;
+    let ro = null;
+    let resizeTimer = null;
     let rawBuf = "";
+    const utf8Dec = new TextDecoder("utf-8", { fatal: false });
 
     const w = createWindow({
       id: "terminal",
@@ -946,6 +1062,8 @@
       width: 820,
       height: 500,
       onClose: () => {
+        if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = null; }
+        if (ro) { ro.disconnect(); ro = null; }
         if (es) { es.close(); es = null; }
         if (sessId) req("/api/term/close", { method: "POST", body: { id: sessId } }).catch(() => {});
       },
@@ -994,20 +1112,50 @@
       if (e.key === "Enter") { sendRaw(inp.value + "\n"); inp.value = ""; }
     };
 
+    const sendResize = () => {
+      if (!sessId) return;
+      const cols = Math.max(20, Math.min(300, Math.floor((scr.clientWidth - 16) / 7.8)));
+      const rows = Math.max(8, Math.min(100, Math.floor((scr.clientHeight - 16) / 16.5)));
+      req("/api/term/resize", { method: "POST", body: { id: sessId, cols, rows } }).catch(() => {});
+    };
+
     scr.onkeydown = (e) => {
       if (!sessId) return;
-      if (e.ctrlKey && e.key.toLowerCase() === "c") { e.preventDefault(); sendRaw("\x03"); return; }
+      if (e.ctrlKey && e.key.toLowerCase() === "c") {
+        const sel = window.getSelection ? String(window.getSelection()) : "";
+        if (sel) return;
+        e.preventDefault(); sendRaw("\x03"); return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === "v") return;
       if (e.ctrlKey && e.key.toLowerCase() === "d") { e.preventDefault(); sendRaw("\x04"); return; }
       if (e.ctrlKey && e.key.toLowerCase() === "l") { e.preventDefault(); sendRaw("\x0c"); return; }
       if (e.key === "Enter") { e.preventDefault(); sendRaw("\r"); }
       else if (e.key === "Backspace") { e.preventDefault(); sendRaw("\x7f"); }
       else if (e.key === "Tab") { e.preventDefault(); sendRaw("\t"); }
+      else if (e.key === "Escape") { e.preventDefault(); sendRaw("\x1b"); }
+      else if (e.key === "Delete") { e.preventDefault(); sendRaw("\x1b[3~"); }
+      else if (e.key === "Home") { e.preventDefault(); sendRaw("\x1b[H"); }
+      else if (e.key === "End") { e.preventDefault(); sendRaw("\x1b[F"); }
+      else if (e.key === "PageUp") { e.preventDefault(); sendRaw("\x1b[5~"); }
+      else if (e.key === "PageDown") { e.preventDefault(); sendRaw("\x1b[6~"); }
       else if (e.key === "ArrowUp") { e.preventDefault(); sendRaw("\x1b[A"); }
       else if (e.key === "ArrowDown") { e.preventDefault(); sendRaw("\x1b[B"); }
       else if (e.key === "ArrowRight") { e.preventDefault(); sendRaw("\x1b[C"); }
       else if (e.key === "ArrowLeft") { e.preventDefault(); sendRaw("\x1b[D"); }
       else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) { e.preventDefault(); sendRaw(e.key); }
     };
+    scr.onpaste = (e) => {
+      const txt = e.clipboardData ? e.clipboardData.getData("text") : "";
+      if (txt) { e.preventDefault(); sendRaw(txt); }
+    };
+
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(sendResize, 120);
+      });
+      ro.observe(scr);
+    }
 
     (async () => {
       try {
@@ -1015,12 +1163,17 @@
         sessId = r.id;
         rawBuf = "";
         scr.textContent = "";
+        sendResize();
         es = new EventSource("/api/term/stream?id=" + encodeURIComponent(sessId));
         es.onmessage = (ev) => {
           try {
             const bytes = Uint8Array.from(atob(ev.data), (c) => c.charCodeAt(0));
-            appendText(new TextDecoder("utf-8", { fatal: false }).decode(bytes));
+            appendText(utf8Dec.decode(bytes, { stream: true }));
           } catch (_) {}
+        };
+        es.onerror = () => {
+          appendText("\n[Потеряно соединение с терминалом]\n");
+          if (es) { es.close(); es = null; }
         };
         es.addEventListener("close", () => {
           appendText("\n[Сессия завершена]\n");
@@ -1035,6 +1188,10 @@
 
   /* ==================== APP 4: TASK MANAGER ==================== */
   function openTaskManager() {
+    if (windows.has("tasks")) {
+      focusWindow("tasks");
+      return;
+    }
     let timer = null;
     const w = createWindow({
       id: "tasks",
@@ -1089,13 +1246,21 @@
         const td = tr.lastElementChild;
         if (!p.protected) {
           const b = document.createElement("button");
-          b.className = "btn sm danger"; b.textContent = "Завершить";
+          b.className = "btn sm"; b.textContent = "Стоп"; b.title = "SIGTERM";
           b.onclick = async () => {
             if (!confirm(`Завершить процесс ${p.name} (PID ${p.pid})?`)) return;
             try { await req("/api/tasks/kill", { method: "POST", body: { pid: p.pid, signal: "SIGTERM" } }); load(); }
             catch (e) { showToast(e.message, true); }
           };
+          const bk = document.createElement("button");
+          bk.className = "btn sm danger"; bk.textContent = "Убить"; bk.title = "SIGKILL"; bk.style.marginLeft = "4px";
+          bk.onclick = async () => {
+            if (!confirm(`Принудительно убить (SIGKILL) ${p.name} (PID ${p.pid})?`)) return;
+            try { await req("/api/tasks/kill", { method: "POST", body: { pid: p.pid, signal: "SIGKILL" } }); load(); }
+            catch (e) { showToast(e.message, true); }
+          };
           td.appendChild(b);
+          td.appendChild(bk);
         }
         ptb.appendChild(tr);
       });
@@ -1154,6 +1319,10 @@
 
   /* ==================== APP 5: DESKTOP SETTINGS ==================== */
   function openDesktopSettings() {
+    if (windows.has("settings")) {
+      focusWindow("settings");
+      return;
+    }
     const w = createWindow({ id: "settings", title: "Настройки рабочего стола", icon: "🎨", width: 680, height: 540 });
     const d = prefs.desktop || {};
     w.body.innerHTML = `
@@ -1336,9 +1505,9 @@
         <div class="kv-grid">
           <div><span class="muted">Язык:</span> <strong>${escHtml(langLbl)}</strong></div>
           <div><span class="muted">Оболочка:</span> <strong>${wizShell === "desktop" ? "Рабочий стол" : "Классическая панель"}</strong></div>
-          <div><span class="muted">Имя хоста:</span> <strong>${escHtml(byId("wiz-hostname").value || "r28s-router")}</strong></div>
+          <div><span class="muted">Имя хоста:</span> <strong>${escHtml(byId("wiz-hostname").value || "nanocore-router")}</strong></div>
           <div><span class="muted">Часовой пояс:</span> <strong>${escHtml(byId("wiz-tz").value)}</strong></div>
-          <div><span class="muted">Wi-Fi:</span> <strong>${byId("wiz-wifi-en").checked ? escHtml(byId("wiz-wifi-ssid").value || "R28S-Router") : "выкл."}</strong></div>
+          <div><span class="muted">Wi-Fi:</span> <strong>${byId("wiz-wifi-en").checked ? escHtml(byId("wiz-wifi-ssid").value || "NanoCore-Router") : "выкл."}</strong></div>
           <div><span class="muted">Защита:</span> <strong>IPS: ${byId("wiz-ids").checked ? "вкл" : "выкл"}, AdBlock: ${byId("wiz-adblock").checked ? "вкл" : "выкл"}</strong></div>
         </div>
       `;
@@ -1360,11 +1529,26 @@
       tzSel.innerHTML = TIMEZONES.map((tz) => `<option value="${tz}">${tz}</option>`).join("");
       tzSel.value = prefs.timezone || "Europe/Moscow";
     }
-    byId("wiz-hostname").value = prefs.hostname || "r28s-router";
+    byId("wiz-hostname").value = prefs.hostname || "nanocore-router";
     byId("wiz-wan-mode").value = prefs.wan_mode || "dhcp";
+    const sw = byId("wiz-wan-static-wrap");
+    const pw = byId("wiz-wan-pppoe-wrap");
+    const syncWanExtra = () => {
+      const m = byId("wiz-wan-mode").value;
+      if (sw) sw.classList.toggle("hidden", m !== "static");
+      if (pw) pw.classList.toggle("hidden", m !== "pppoe");
+    };
+    byId("wiz-wan-mode").onchange = syncWanExtra;
+    syncWanExtra();
     byId("wiz-lan-ip").value = prefs.lan_ip || "192.168.10.1";
+    const lanWarn = byId("wiz-lan-warn");
+    const initLan = prefs.lan_ip || "192.168.10.1";
+    byId("wiz-lan-ip").oninput = () => {
+      if (lanWarn) lanWarn.classList.toggle("hidden", byId("wiz-lan-ip").value.trim() === initLan);
+    };
+    if (lanWarn) lanWarn.classList.add("hidden");
     byId("wiz-wifi-en").checked = prefs.wifi_enabled !== false;
-    byId("wiz-wifi-ssid").value = prefs.wifi_ssid || "R28S-Router";
+    byId("wiz-wifi-ssid").value = prefs.wifi_ssid || "NanoCore-Router";
     byId("wiz-wifi-pass").value = "";
     byId("wiz-wifi-band").value = prefs.wifi_band || "2.4g";
     byId("wiz-ids").checked = prefs.ids_enabled !== false;
@@ -1411,6 +1595,13 @@
       body.hostname = (byId("wiz-hostname").value || "").trim();
       body.timezone = (byId("wiz-tz").value || "Europe/Moscow");
       body.wan_mode = (byId("wiz-wan-mode").value || "dhcp");
+      if (body.wan_mode === "static") {
+        if (byId("wiz-wan-ip") && byId("wiz-wan-ip").value.trim()) body.wan_ip = byId("wiz-wan-ip").value.trim();
+        if (byId("wiz-wan-gw") && byId("wiz-wan-gw").value.trim()) body.wan_gw = byId("wiz-wan-gw").value.trim();
+      } else if (body.wan_mode === "pppoe") {
+        if (byId("wiz-pppoe-user") && byId("wiz-pppoe-user").value.trim()) body.pppoe_user = byId("wiz-pppoe-user").value.trim();
+        if (byId("wiz-pppoe-pass") && byId("wiz-pppoe-pass").value) body.pppoe_pass = byId("wiz-pppoe-pass").value;
+      }
       body.lan_ip = (byId("wiz-lan-ip").value || "").trim();
       body.wifi_enabled = !!byId("wiz-wifi-en").checked;
       body.wifi_ssid = (byId("wiz-wifi-ssid").value || "").trim();
@@ -1432,6 +1623,17 @@
       prefs.setup_completed = true;
       prefs.ui_mode = (r && r.ui_mode) || modeVal;
       prefs.language = (r && r.language) || langVal;
+      if (!skip) {
+        prefs.hostname = body.hostname;
+        prefs.timezone = body.timezone;
+        prefs.wan_mode = body.wan_mode;
+        prefs.lan_ip = body.lan_ip;
+        prefs.wifi_enabled = body.wifi_enabled;
+        prefs.wifi_ssid = body.wifi_ssid;
+        prefs.wifi_band = body.wifi_band;
+        prefs.ids_enabled = body.ids_enabled;
+        prefs.adblock_enabled = body.adblock_enabled;
+      }
       if (window.setLang) window.setLang(prefs.language);
       closeSetupWizard();
       setUIMode(prefs.ui_mode, false);
@@ -1494,7 +1696,7 @@
       if (dv) dv.classList.add("hidden");
       if (av) av.classList.remove("hidden");
       if (typeof window.switchTab === "function") window.switchTab("dash");
-      if (typeof window.loadDash === "function") window.loadDash();
+      else if (typeof window.loadDash === "function") window.loadDash();
       if (typeof window.loadConfig === "function") window.loadConfig();
     }
   }
@@ -1523,6 +1725,11 @@
     closeStartMenu();
     closeContextMenu();
     closeSetupWizard();
+    Array.from(windows.keys()).forEach((id) => {
+      const w = windows.get(id);
+      if (w) { w.canClose = null; }
+      closeWindow(id);
+    });
     document.body.classList.remove("desktop-active");
     if (byId("desktop-view")) byId("desktop-view").classList.add("hidden");
     if (trayTimer) { clearInterval(trayTimer); trayTimer = null; }
@@ -1538,9 +1745,9 @@
     const smClassic = byId("sm-to-classic");
     if (smClassic) smClassic.onclick = () => { closeStartMenu(); setUIMode("classic", true); };
     const smReboot = byId("sm-reboot");
-    if (smReboot) smReboot.onclick = () => { if (confirm("Перезагрузить роутер?")) req("/api/system/action", { method: "POST", body: { action: "reboot" } }); };
+    if (smReboot) smReboot.onclick = () => { if (confirm("Перезагрузить роутер?")) req("/api/system/action", { method: "POST", body: { action: "reboot" } }).catch((e) => showToast(e.message, true)); };
     const smPower = byId("sm-poweroff");
-    if (smPower) smPower.onclick = () => { if (confirm("Выключить питание роутера?")) req("/api/system/action", { method: "POST", body: { action: "poweroff" } }); };
+    if (smPower) smPower.onclick = () => { if (confirm("Выключить питание роутера?")) req("/api/system/action", { method: "POST", body: { action: "poweroff" } }).catch((e) => showToast(e.message, true)); };
     const smLogout = byId("sm-logout");
     if (smLogout) smLogout.onclick = () => { const b = byId("btn-logout"); if (b) b.click(); };
 
@@ -1567,25 +1774,24 @@
           { icon: "📁", label: "Создать папку", action: async () => {
             const name = prompt("Имя новой папки:");
             if (!name) return;
-            await req("/api/fs/mkdir", { method: "POST", body: { path: "/root/Desktop/" + name.trim() } });
-            loadDesktopIcons();
+            try { await req("/api/fs/mkdir", { method: "POST", body: { path: "/root/Desktop/" + name.trim() } }); loadDesktopIcons(); }
+            catch (e) { showToast(e.message, true); }
           } },
           { icon: "📝", label: "Создать файл", action: async () => {
             const name = prompt("Имя файла:");
             if (!name) return;
             const p = "/root/Desktop/" + name.trim();
-            await req("/api/fs/write", { method: "POST", body: { path: p, content: "" } });
-            loadDesktopIcons();
-            openApp("editor", { path: p });
+            try { await req("/api/fs/write", { method: "POST", body: { path: p, content: "" } }); loadDesktopIcons(); openApp("editor", { path: p }); }
+            catch (e) { showToast(e.message, true); }
           } },
           { icon: "🔗", label: "Создать ярлык", action: async () => {
             const name = prompt("Название ярлыка:");
             if (!name) return;
-            const target = prompt("Цель (URL, путь /... или id приложения):", "https://");
+            const target = (prompt("Цель (URL, путь /... или id приложения):", "https://") || "").trim();
             if (!target) return;
             const tt = /^https?:\/\//.test(target) ? "url" : (target.startsWith("/") ? "path" : "app");
-            await req("/api/fs/shortcut", { method: "POST", body: { dir: "/root/Desktop", name, icon: tt === "url" ? "🌐" : "⚡", target_type: tt, target } });
-            loadDesktopIcons();
+            try { await req("/api/fs/shortcut", { method: "POST", body: { dir: "/root/Desktop", name, icon: tt === "url" ? "🌐" : "⚡", target_type: tt, target } }); loadDesktopIcons(); }
+            catch (e) { showToast(e.message, true); }
           } },
           { icon: "🔲", label: "Упорядочить значки", action: () => {
             if (!prefs.desktop) prefs.desktop = {};

@@ -5,7 +5,37 @@ set -euo pipefail
 BLOCK_URL="https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
 BLOCK_FILE="/etc/dnsmasq.d/99-adblock.conf"
 BLOCK_BAK="/var/lib/r28s/adblock.domains"
+CFG_FILE="/etc/r28s/config.json"
 MAX_DOMAINS=25000
+
+sync_cfg_adblock() {
+    local val="$1"
+    [ -f "${CFG_FILE}" ] || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    (
+        exec 9>/run/r28s-cfg.lock
+        flock -w 5 9 || exit 0
+        local tmp_cfg
+        tmp_cfg="$(mktemp /tmp/r28s-cfg.XXXXXX)"
+        if jq --argjson en "${val}" '.adblock_enabled = $en' "${CFG_FILE}" > "${tmp_cfg}" 2>/dev/null; then
+            chmod 0600 "${tmp_cfg}" 2>/dev/null || true
+            mv -f "${tmp_cfg}" "${CFG_FILE}"
+        else
+            rm -f "${tmp_cfg}"
+        fi
+    ) || true
+}
+
+restart_dnsmasq() {
+    if command -v rc-service >/dev/null 2>&1; then
+        local st
+        st="$(rc-service dnsmasq status 2>&1 || true)"
+        if printf '%s\n' "${st}" | grep -qi 'crashed'; then
+            rc-service dnsmasq zap >/dev/null 2>&1 || true
+        fi
+        rc-service dnsmasq restart >/dev/null 2>&1 || true
+    fi
+}
 
 cmd="${1:-status}"
 case "${cmd}" in
@@ -27,48 +57,74 @@ case "${cmd}" in
         mkdir -p /var/lib/r28s /etc/dnsmasq.d
         tmp="$(mktemp /tmp/r28s-adblock.XXXXXX)"
         tmp_new="$(mktemp /tmp/r28s-adblock-new.XXXXXX)"
-        trap 'rm -f "${tmp}" "${tmp_new}"' EXIT
-        if ! curl -fSL --retry 3 --connect-timeout 20 --max-time 60 -o "${tmp}" "${BLOCK_URL}"; then
+        prev_bak=""
+        trap 'rm -f "${tmp}" "${tmp_new}" ${prev_bak:+"${prev_bak}"}' EXIT
+        if ! curl -fSL --retry 2 --connect-timeout 15 --max-time 35 -o "${tmp}" "${BLOCK_URL}"; then
             echo "WARN: AdBlock download failed; preserving previous list" >&2
             "${0}" status
             exit 0
         fi
-        awk '/^0\.0\.0\.0[ \t]+/ { d=$2; if (d != "0.0.0.0" && d != "localhost" && d ~ /^[A-Za-z0-9.-]+$/) print "address=/" d "/" }' "${tmp}" \
-            | sort -u | head -n "${MAX_DOMAINS}" > "${tmp_new}"
+        # Deduplicate & cap directly in awk (avoids piped SIGPIPE and alphabetical truncation)
+        awk -v max="${MAX_DOMAINS}" '
+            /^0\.0\.0\.0[ \t]+/ {
+                d = tolower($2)
+                if (d != "0.0.0.0" && d != "localhost" && d ~ /^[a-z0-9.-]+\.[a-z]{2,}$/ && !seen[d]++) {
+                    print "address=/" d "/"
+                    if (++cnt >= max) exit
+                }
+            }
+        ' "${tmp}" > "${tmp_new}"
         if [ ! -s "${tmp_new}" ]; then
             echo "WARN: AdBlock parsed 0 domains; preserving previous list" >&2
             "${0}" status
             exit 0
         fi
-        prev_bak=""
         if [ -f "${BLOCK_FILE}" ]; then
             prev_bak="$(mktemp /tmp/r28s-adblock-prev.XXXXXX)"
             cp -f "${BLOCK_FILE}" "${prev_bak}"
+            cp -f "${tmp_new}" "${BLOCK_FILE}"
+            if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/dev/null 2>&1; then
+                echo "ERROR: dnsmasq --test failed for new adblock list; rolling back" >&2
+                mv -f "${prev_bak}" "${BLOCK_FILE}"
+                prev_bak=""
+                "${0}" status
+                exit 1
+            fi
+            mv -f "${tmp_new}" "${BLOCK_BAK}"
+            restart_dnsmasq
+        else
+            mv -f "${tmp_new}" "${BLOCK_BAK}"
         fi
-        cp -f "${tmp_new}" "${BLOCK_FILE}"
-        if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/dev/null 2>&1; then
-            echo "ERROR: dnsmasq --test failed for new adblock list; rolling back" >&2
-            if [ -n "${prev_bak}" ]; then mv -f "${prev_bak}" "${BLOCK_FILE}"; else rm -f "${BLOCK_FILE}"; fi
-            "${0}" status
-            exit 1
-        fi
-        [ -n "${prev_bak}" ] && rm -f "${prev_bak}"
-        mv -f "${tmp_new}" "${BLOCK_BAK}"
-        rc-service dnsmasq restart >/dev/null 2>&1 || true
         "${0}" status
         ;;
     enable)
+        mkdir -p /var/lib/r28s /etc/dnsmasq.d
         if [ -s "${BLOCK_BAK}" ]; then
+            prev_bak=""
+            if [ -f "${BLOCK_FILE}" ]; then
+                prev_bak="$(mktemp /tmp/r28s-adblock-prev.XXXXXX)"
+                cp -f "${BLOCK_FILE}" "${prev_bak}"
+            fi
             cp -f "${BLOCK_BAK}" "${BLOCK_FILE}"
-            rc-service dnsmasq restart >/dev/null 2>&1 || true
+            if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test >/dev/null 2>&1; then
+                if [ -n "${prev_bak}" ]; then mv -f "${prev_bak}" "${BLOCK_FILE}"; else rm -f "${BLOCK_FILE}"; fi
+                echo "ERROR: dnsmasq --test failed for cached adblock list" >&2
+                "${0}" status
+                exit 1
+            fi
+            [ -n "${prev_bak}" ] && rm -f "${prev_bak}"
+            sync_cfg_adblock true
+            restart_dnsmasq
             "${0}" status
         else
+            sync_cfg_adblock true
             "${0}" update
         fi
         ;;
     disable)
         rm -f "${BLOCK_FILE}"
-        rc-service dnsmasq restart >/dev/null 2>&1 || true
+        sync_cfg_adblock false
+        restart_dnsmasq
         "${0}" status
         ;;
     *)

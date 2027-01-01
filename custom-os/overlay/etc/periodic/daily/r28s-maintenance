@@ -1,0 +1,28 @@
+#!/bin/sh
+# Daily maintenance for NanoCore OS: scheduled feed/adblock updates & OOM protection
+CFG="/etc/r28s/config.json"
+
+# Protect core router daemons from OOM killer under container/Android pressure
+for proc in dnsmasq hostapd sshd udhcpc pppd sing-box nfqws; do
+    for pid in $(pgrep -x "${proc}" 2>/dev/null || true); do
+        if [ -w "/proc/${pid}/oom_score_adj" ]; then
+            echo -500 > "/proc/${pid}/oom_score_adj" 2>/dev/null || true
+        fi
+    done
+done
+
+if [ -r "${CFG}" ] && command -v jq >/dev/null 2>&1; then
+    if [ "$(jq -r '.adblock_enabled // false' "${CFG}" 2>/dev/null || echo false)" = "true" ] \
+        && [ -x /usr/local/sbin/r28s-adblock ]; then
+        /usr/local/sbin/r28s-adblock update >/var/log/r28s/adblock-cron.log 2>&1 || true
+    fi
+
+    interval="$(jq -r '.security.ids_update_interval // "daily"' "${CFG}" 2>/dev/null || echo daily)"
+    dow="$(date +%u 2>/dev/null || echo 1)"
+    if [ "${interval}" = "daily" ] || { [ "${interval}" = "weekly" ] && [ "${dow}" = "7" ]; }; then
+        if [ -x /usr/local/sbin/r28s-secfeeds ]; then
+            /usr/local/sbin/r28s-secfeeds update-all >/var/log/r28s/secfeeds-cron.log 2>&1 || true
+        fi
+    fi
+fi
+exit 0

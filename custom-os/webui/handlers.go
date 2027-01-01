@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -44,12 +46,20 @@ func isValidIPv4(s string) bool {
 func isValidCIDRorIPv4(s string) bool {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return true
+		return false
 	}
-	if _, _, err := net.ParseCIDR(s); err == nil {
-		return true
+	if ip, _, err := net.ParseCIDR(s); err == nil {
+		return ip != nil && ip.To4() != nil
 	}
 	return isValidIPv4(s)
+}
+
+func validateHostArg(s string) bool {
+	return reHostOrIP.MatchString(s) && !strings.HasPrefix(s, "-")
+}
+
+func validateIfaceArg(s string) bool {
+	return reIface.MatchString(s) && !strings.HasPrefix(s, "-")
 }
 
 func isValidPackage(s string) bool {
@@ -219,7 +229,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	u := s.auth.Username
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": u})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "username": u, "version": appVersion, "os_name": "NanoCore OS"})
 }
 
 func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
@@ -236,22 +246,41 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if subtle.ConstantTimeCompare([]byte(hashPassword(s.auth.SaltHex, req.Current)), []byte(s.auth.HashHex)) != 1 {
+		s.mu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "Неверный текущий пароль"})
 		return
 	}
 	salt, err := randomHex(16)
 	if err != nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	secret, err := randomHex(32)
+	if err != nil {
+		s.mu.Unlock()
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	s.auth.SaltHex = salt
 	s.auth.HashHex = hashPassword(salt, req.Next)
-	if err := saveAuth(s.authPath, s.auth); err != nil {
+	s.auth.Secret = secret
+	newAuth := s.auth
+	s.mu.Unlock()
+	if err := saveAuth(s.authPath, newAuth); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	exp := time.Now().Add(sessionTTL).Unix()
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    s.signToken(newAuth.Username, exp),
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(sessionTTL.Seconds()),
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -380,17 +409,56 @@ func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "read failed"})
 		return
 	}
-	var cfg map[string]any
-	if err := json.Unmarshal(body, &cfg); err != nil {
+	var incoming map[string]any
+	if err := json.Unmarshal(body, &incoming); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
+	}
+	// Merge ONLY allowed network/Wi-Fi/general fields so security/android/desktop are never clobbered
+	allowedKeys := map[string]bool{
+		"hostname": true, "language": true, "webui_port": true,
+		"wan_if": true, "wan_mode": true, "wan_ip": true, "wan_gw": true, "wan_dns": true,
+		"pppoe_user": true, "pppoe_pass": true,
+		"lan_if": true, "lan_ip": true, "lan_cidr": true, "dhcp_start": true, "dhcp_end": true,
+		"port_forwards": true,
+		"wifi_enabled": true, "wifi_if": true, "wifi_ssid": true, "wifi_pass": true,
+		"wifi_band": true, "wifi_standard": true, "wifi_channel": true, "wifi_width": true,
+		"wifi_country": true, "wifi_txpower": true, "wifi_security": true, "wifi_pmf": true,
+		"wifi_hidden": true, "wifi_isolate": true, "wifi_max_sta": true,
+		"wifi_beacon_int": true, "wifi_dtim": true, "wifi_wmm": true, "wifi_short_gi": true,
+		"wifi_mac_mode": true, "wifi_mac_list": true,
+	}
+	cfg := s.readConfigMap()
+	for k, v := range incoming {
+		if allowedKeys[k] {
+			cfg[k] = v
+		}
 	}
 	if h, ok := cfg["hostname"].(string); ok && h != "" && !reHostname.MatchString(h) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный hostname"})
 		return
 	}
+	if m, ok := cfg["wan_mode"].(string); ok && m != "" && m != "dhcp" && m != "static" && m != "pppoe" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный режим WAN"})
+		return
+	}
+	if v, ok := cfg["wan_dns"].(string); ok && strings.TrimSpace(v) != "" {
+		for _, item := range strings.Split(v, ",") {
+			ip := strings.TrimSpace(item)
+			if ip != "" && !isValidIPv4(ip) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный DNS IPv4: " + ip})
+				return
+			}
+		}
+	}
+	for _, k := range []string{"pppoe_user", "pppoe_pass"} {
+		if v, ok := cfg[k].(string); ok && strings.ContainsAny(v, "\r\n") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Недопустимые переносы строк в " + k})
+			return
+		}
+	}
 	for _, k := range []string{"wan_if", "lan_if", "wifi_if"} {
-		if v, ok := cfg[k].(string); ok && v != "" && !reIface.MatchString(v) {
+		if v, ok := cfg[k].(string); ok && v != "" && !validateIfaceArg(v) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный интерфейс: " + k})
 			return
 		}
@@ -401,9 +469,49 @@ func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if v, ok := cfg["wan_ip"].(string); ok && !isValidCIDRorIPv4(v) {
+	if v, ok := cfg["wan_ip"].(string); ok && strings.TrimSpace(v) != "" && !isValidCIDRorIPv4(v) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный wan_ip"})
 		return
+	}
+	if v, ok := cfg["lan_cidr"].(float64); ok && (int(v) < 8 || int(v) > 30) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Маска LAN (CIDR) должна быть 8–30"})
+		return
+	}
+	if v, ok := cfg["webui_port"].(float64); ok && v != 0 && (int(v) < 1 || int(v) > 65535) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Порт WebUI должен быть 1–65535"})
+		return
+	}
+	if rawPF, ok := cfg["port_forwards"].([]any); ok {
+		cleanPF := make([]any, 0, len(rawPF))
+		for _, item := range rawPF {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			proto, _ := m["proto"].(string)
+			if proto != "tcp" && proto != "udp" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Протокол проброса портов должен быть tcp или udp"})
+				return
+			}
+			destIP, _ := m["dest_ip"].(string)
+			if !isValidIPv4(destIP) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный IP назначения в пробросе портов: " + destIP})
+				return
+			}
+			extP, _ := m["ext_port"].(float64)
+			dstP, _ := m["dest_port"].(float64)
+			if int(extP) < 1 || int(extP) > 65535 || int(dstP) < 1 || int(dstP) > 65535 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Порты проброса должны быть 1–65535"})
+				return
+			}
+			cleanPF = append(cleanPF, map[string]any{
+				"proto":     proto,
+				"ext_port":  int(extP),
+				"dest_ip":   strings.TrimSpace(destIP),
+				"dest_port": int(dstP),
+			})
+		}
+		cfg["port_forwards"] = cleanPF
 	}
 	// Validate fine-grained Wi-Fi settings
 	if v, ok := cfg["wifi_band"].(string); ok && v != "" && v != "2.4g" && v != "5g" {
@@ -428,8 +536,8 @@ func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if v, ok := cfg["wifi_country"].(string); ok && v != "" {
 		up := strings.ToUpper(strings.TrimSpace(v))
-		if len(up) != 2 || !reHostname.MatchString(up) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Код страны Wi-Fi должен состоять из 2 символов"})
+		if len(up) != 2 || up[0] < 'A' || up[0] > 'Z' || up[1] < 'A' || up[1] > 'Z' {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Код страны Wi-Fi должен состоять из 2 латинских букв"})
 			return
 		}
 		cfg["wifi_country"] = up
@@ -480,6 +588,10 @@ func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if v, ok := cfg["wifi_pass"].(string); ok && strings.ContainsAny(v, "\r\n") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Пароль Wi-Fi не должен содержать переносы строк"})
+		return
+	}
 	if en, _ := cfg["wifi_enabled"].(bool); en {
 		sec, _ := cfg["wifi_security"].(string)
 		if sec == "" {
@@ -507,17 +619,7 @@ func (s *Server) handleSaveConfig(w http.ResponseWriter, r *http.Request) {
 		!checkRange("wifi_dtim", 1, 10, "DTIM") {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(s.cfgPath), 0700); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	pretty, _ := json.MarshalIndent(cfg, "", "  ")
-	tmp := s.cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, append(pretty, '\n'), 0600); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	if err := os.Rename(tmp, s.cfgPath); err != nil {
+	if err := s.writeConfigMap(cfg); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -716,6 +818,11 @@ func (s *Server) handleAndroidAPKUpload(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Ошибка загрузки файла: " + err.Error()})
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	file, header, err := r.FormFile("apk")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Не найден файл apk"})
@@ -924,19 +1031,19 @@ func (s *Server) handleDiag(w http.ResponseWriter, r *http.Request) {
 	)
 	switch req.Tool {
 	case "ping":
-		if !reHostOrIP.MatchString(req.Target) {
+		if !validateHostArg(req.Target) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный адрес"})
 			return
 		}
-		out, err = runCmd(15*time.Second, "ping", "-c", "4", "-W", "2", req.Target)
+		out, err = runCmd(15*time.Second, "ping", "-c", "4", "-W", "2", "--", req.Target)
 	case "traceroute":
-		if !reHostOrIP.MatchString(req.Target) {
+		if !validateHostArg(req.Target) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный адрес"})
 			return
 		}
-		out, err = runCmd(25*time.Second, "mtr", "-r", "-c", "3", req.Target)
+		out, err = runCmd(25*time.Second, "mtr", "-r", "-c", "3", "--", req.Target)
 	case "dns":
-		if !reHostOrIP.MatchString(req.Target) {
+		if !validateHostArg(req.Target) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Некорректный домен"})
 			return
 		}
@@ -972,13 +1079,63 @@ func (s *Server) handleDiag(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": err == nil, "output": string(out)})
 }
 
+func validateBackupTar(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("некорректный gzip-архив: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	allowedPrefixes := []string{
+		"etc/r28s", "etc/wireguard", "etc/amnezia", "etc/sing-box",
+		"etc/openvpn", "etc/dnsmasq.d", "etc/hostapd", "etc/ssh/sshd_config",
+		"etc/timezone", "var/lib/r28s", "root/Desktop",
+	}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("ошибка чтения tar-архива: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir {
+			return fmt.Errorf("запрещённый тип записи в архиве: %s", hdr.Name)
+		}
+		name := strings.TrimPrefix(hdr.Name, "./")
+		if strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
+			return fmt.Errorf("небезопасный путь в архиве: %s", hdr.Name)
+		}
+		clean := filepath.ToSlash(filepath.Clean(name))
+		if clean == "." {
+			continue
+		}
+		ok := false
+		for _, pref := range allowedPrefixes {
+			if clean == pref || strings.HasPrefix(clean, pref+"/") {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return fmt.Errorf("недопустимый путь в архиве: %s", hdr.Name)
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
 	data, err := runCmdStdout(30*time.Second, "/usr/local/sbin/r28s-backup", "export", "-")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": string(data)})
 		return
 	}
-	fname := fmt.Sprintf("r28s-backup-%s.tar.gz", time.Now().UTC().Format("20060102-150405"))
+	fname := fmt.Sprintf("nanocore-backup-%s.tar.gz", time.Now().UTC().Format("20060102-150405"))
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+fname+"\"")
 	w.WriteHeader(http.StatusOK)
@@ -991,6 +1148,11 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	file, _, err := r.FormFile("backup")
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Файл backup не найден"})
@@ -1010,10 +1172,15 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tmpFile.Close()
+	if err := validateBackupTar(tmpPath); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Небезопасный или повреждённый бэкап: " + err.Error()})
+		return
+	}
 	out, err := runCmd(30*time.Second, "/usr/local/sbin/r28s-backup", "restore", tmpPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
 		return
 	}
+	_ = s.reloadAuth()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
