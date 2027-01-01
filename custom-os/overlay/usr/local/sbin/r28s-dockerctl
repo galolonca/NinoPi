@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Docker daemon, sysfs, cgroups v2, containerd & diagnostics controller for R28S-OS
 set -euo pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 mkdir -p /var/log/r28s /var/lib/docker /run/containerd
 
@@ -84,6 +85,22 @@ ensure_runtime() {
     sysctl -w net.ipv4.conf.all.src_valid_mark=1 >/dev/null 2>&1 || true
 }
 
+docker_disk_summary() {
+    local d_tot=0 d_used=0 d_free=0
+    read -r d_tot d_used d_free <<< "$(df -m /var/lib/docker 2>/dev/null | awk 'END {if (NF>=5) print $(NF-4), $(NF-3), $(NF-2); else print 0, 0, 0}' || echo '0 0 0')"
+    case "${d_tot:-0}" in ''|*[!0-9]*) d_tot=0 ;; esac
+    case "${d_used:-0}" in ''|*[!0-9]*) d_used=0 ;; esac
+    case "${d_free:-0}" in ''|*[!0-9]*) d_free=0 ;; esac
+    d_tot="$((10#${d_tot}))"
+    d_used="$((10#${d_used}))"
+    d_free="$((10#${d_free}))"
+    if [ "${d_tot}" -gt 0 ]; then
+        printf 'свободно %d МБ из %d МБ (занято %d МБ)' "${d_free}" "${d_tot}" "${d_used}"
+    else
+        printf ''
+    fi
+}
+
 docker_log_tail() {
     local out=""
     if [ -r /var/log/docker.log ]; then
@@ -95,7 +112,7 @@ docker_log_tail() {
     if [ -r /var/log/r28s/docker-ctl.log ]; then
         out+="--- /var/log/r28s/docker-ctl.log ---"$'\n'"$(tail -n 15 /var/log/r28s/docker-ctl.log 2>/dev/null || true)"
     fi
-    printf '%s' "${out}"
+    printf '%s' "${out}" | tail -n 50
 }
 
 cmd_status() {
@@ -115,34 +132,41 @@ cmd_status() {
     local disk_usage=""
     local containers_json="[]"
     local log_tail=""
+    local info_line=""
 
     command -v docker >/dev/null 2>&1 && docker_installed="true"
     [ -x /usr/bin/dockerd ] && dockerd_installed="true"
     mountpoint -q /sys 2>/dev/null && sysfs_mounted="true"
     mountpoint -q /sys/fs/cgroup 2>/dev/null && cgroups_mounted="true"
-    if rc-service containerd status >/dev/null 2>&1 || pgrep -x containerd >/dev/null 2>&1; then
+    if [ -e /run/openrc/started/containerd ] || pgrep -x containerd >/dev/null 2>&1; then
         containerd_running="true"
     fi
-    if rc-update show default 2>/dev/null | grep -qw docker; then
+    if [ -e /etc/runlevels/default/docker ]; then
         autostart="true"
         [ ! -f "${MANUAL_STOP_FILE}" ] && auto_heal="true"
     fi
 
-    if [ "${docker_installed}" = "true" ] && docker info >/dev/null 2>&1; then
+    disk_usage="$(docker_disk_summary)"
+
+    if [ "${docker_installed}" = "true" ]; then
+        info_line="$(timeout 3 docker info --format '{{.ServerVersion}}|{{.Driver}}|{{.Containers}}|{{.ContainersRunning}}|{{.Images}}' 2>/dev/null || true)"
+    fi
+    if [ -n "${info_line}" ]; then
         running="true"
-        local info_line
-        info_line="$(docker info --format '{{.ServerVersion}}|{{.Driver}}|{{.Containers}}|{{.ContainersRunning}}|{{.Images}}' 2>/dev/null || true)"
-        if [ -n "${info_line}" ]; then
-            IFS='|' read -r version storage_driver c_total c_running images_count <<< "${info_line}"
-            case "${c_total}" in ''|*[!0-9]*) c_total=0 ;; esac
-            case "${c_running}" in ''|*[!0-9]*) c_running=0 ;; esac
-            case "${images_count}" in ''|*[!0-9]*) images_count=0 ;; esac
-        fi
-        disk_usage="$(docker system df --format '{{.Type}}: {{.Size}}' 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//' || true)"
+        IFS='|' read -r version storage_driver c_total c_running images_count <<< "${info_line}"
+        case "${c_total}" in ''|*[!0-9]*) c_total=0 ;; esac
+        case "${c_running}" in ''|*[!0-9]*) c_running=0 ;; esac
+        case "${images_count}" in ''|*[!0-9]*) images_count=0 ;; esac
+        c_total="$((10#${c_total}))"
+        c_running="$((10#${c_running}))"
+        images_count="$((10#${images_count}))"
         local ps_raw
-        ps_raw="$(docker ps -a --format '{{json .}}' 2>/dev/null || true)"
+        ps_raw="$(timeout 3 docker ps -a --format '{{json .}}' 2>/dev/null || true)"
         if [ -n "${ps_raw}" ]; then
             containers_json="$(printf '%s\n' "${ps_raw}" | jq -sc 'map({id:(.ID // ""),name:(.Names // ""),image:(.Image // ""),state:(.State // ""),status:(.Status // "")})' 2>/dev/null || echo '[]')"
+            if ! printf '%s' "${containers_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+                containers_json="[]"
+            fi
         fi
     fi
 

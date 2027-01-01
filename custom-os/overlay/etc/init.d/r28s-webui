@@ -16,6 +16,8 @@ depend() {
 }
 
 start_pre() {
+    export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    export HOME="/root"
     mkdir -p /var/log/r28s /etc/r28s
     local port
     port="$(jq -r '.webui_port // 80' /etc/r28s/config.json 2>/dev/null || echo 80)"

@@ -1242,7 +1242,15 @@ async function loadAndroid() {
     const st = await api("/api/android/status");
     renderAndroid(st);
     if (st.adb_state === "connected") refreshScreen();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+    renderAndroidOpPanel({
+      mode: "err",
+      text: "Ошибка загрузки статуса Android: " + e.message,
+      showBar: false,
+      showSteps: false,
+    });
+  }
 }
 
 function refreshScreen() {

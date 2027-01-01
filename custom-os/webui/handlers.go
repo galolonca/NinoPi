@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -60,8 +61,10 @@ func isValidImageName(s string) bool {
 }
 
 func childEnvWithHome() []string {
+	const stdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	env := os.Environ()
 	hasHome := false
+	hasPath := false
 	for i, kv := range env {
 		if strings.HasPrefix(kv, "HOME=") {
 			val := strings.TrimPrefix(kv, "HOME=")
@@ -69,11 +72,21 @@ func childEnvWithHome() []string {
 				env[i] = "HOME=/root"
 			}
 			hasHome = true
-			break
+		} else if strings.HasPrefix(kv, "PATH=") {
+			val := strings.TrimPrefix(kv, "PATH=")
+			if val == "" {
+				env[i] = "PATH=" + stdPath
+			} else if !strings.Contains(":"+val+":", ":/usr/local/sbin:") {
+				env[i] = "PATH=" + stdPath + ":" + val
+			}
+			hasPath = true
 		}
 	}
 	if !hasHome {
 		env = append(env, "HOME=/root")
+	}
+	if !hasPath {
+		env = append(env, "PATH="+stdPath)
 	}
 	return env
 }
@@ -89,6 +102,12 @@ func cmdErrMsg(out []byte, err error) string {
 		return err.Error()
 	}
 	return "Неизвестная ошибка службы"
+}
+
+func writeCmdError(w http.ResponseWriter, r *http.Request, out []byte, err error) {
+	msg := cmdErrMsg(out, err)
+	log.Printf("[500] %s %s: %s", r.Method, r.URL.Path, msg)
+	writeJSON(w, http.StatusInternalServerError, map[string]any{"error": msg})
 }
 
 func runCmd(timeout time.Duration, name string, args ...string) ([]byte, error) {
@@ -132,6 +151,7 @@ func writeRawJSON(w http.ResponseWriter, status int, data []byte) {
 		if msg == "" {
 			msg = "Пустой или некорректный JSON-ответ службы"
 		}
+		log.Printf("[500] writeRawJSON invalid output: %q", msg)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": msg})
 		return
 	}
@@ -236,9 +256,9 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSysinfo(w http.ResponseWriter, r *http.Request) {
-	out, err := runCmdStdout(10*time.Second, "/usr/local/sbin/r28s-sysinfo")
+	out, err := runCmdStdout(20*time.Second, "/usr/local/sbin/r28s-sysinfo")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": string(out)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeRawJSON(w, http.StatusOK, out)
@@ -601,7 +621,7 @@ func (s *Server) handleVPNPost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDockerStatus(w http.ResponseWriter, r *http.Request) {
 	out, err := runCmdStdout(25*time.Second, "/usr/local/sbin/r28s-dockerctl", "status")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeRawJSON(w, http.StatusOK, out)
@@ -623,7 +643,7 @@ func (s *Server) handleDockerAction(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := runCmdStdout(60*time.Second, "/usr/local/sbin/r28s-dockerctl", req.Action)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeRawJSON(w, http.StatusOK, out)
@@ -632,7 +652,7 @@ func (s *Server) handleDockerAction(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAndroidStatus(w http.ResponseWriter, r *http.Request) {
 	out, err := runCmdStdout(25*time.Second, "/usr/local/sbin/r28s-androidctl", "status")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeRawJSON(w, http.StatusOK, out)
@@ -671,7 +691,7 @@ func (s *Server) handleAndroidAction(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := runCmdStdout(timeout, "/usr/local/sbin/r28s-androidctl", args...)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeRawJSON(w, http.StatusOK, out)
@@ -713,7 +733,7 @@ func (s *Server) handleAndroidAPKUpload(w http.ResponseWriter, r *http.Request) 
 
 	out, err := runCmd(5*time.Minute, "/usr/local/sbin/r28s-androidctl", "install-apk", tmpPath)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": strings.TrimSpace(string(out))})
@@ -746,7 +766,7 @@ func (s *Server) handleAndroidApp(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := runCmd(timeout, "/usr/local/sbin/r28s-androidctl", cmdArg, req.Package)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -816,7 +836,7 @@ func (s *Server) handleAndroidInput(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := runCmd(10*time.Second, "/usr/local/sbin/r28s-androidctl", args...)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -835,7 +855,7 @@ func (s *Server) handleAndroidRoute(w http.ResponseWriter, r *http.Request) {
 	if !req.Enabled {
 		out, err := runCmdStdout(20*time.Second, "/usr/local/sbin/r28s-androidctl", "route-disable")
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+			writeCmdError(w, r, out, err)
 			return
 		}
 		writeRawJSON(w, http.StatusOK, out)
@@ -859,7 +879,7 @@ func (s *Server) handleAndroidRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := runCmdStdout(20*time.Second, "/usr/local/sbin/r28s-androidctl", "route-enable", mode, strings.Join(cleanIPs, ","))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cmdErrMsg(out, err)})
+		writeCmdError(w, r, out, err)
 		return
 	}
 	writeRawJSON(w, http.StatusOK, out)

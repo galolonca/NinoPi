@@ -8,7 +8,7 @@ BUNDLE_TAR="/var/lib/r28s/images/redroid-11.0.0.tar.zst"
 BUNDLE_REF="/var/lib/r28s/images/image-ref.txt"
 DEFAULT_REF="redroid/redroid:11.0.0-latest"
 
-sleep 4
+sleep 15
 fail_count=0
 
 while true; do
@@ -38,7 +38,11 @@ while true; do
             [ -n "${r}" ] && ref="${r}"
         fi
         if ! docker image inspect "${ref}" >/dev/null 2>&1; then
-            /usr/local/sbin/r28s-androidctl preload-bundled >/dev/null 2>&1 || true
+            if command -v ionice >/dev/null 2>&1; then
+                ionice -c 3 nice -n 19 /usr/local/sbin/r28s-androidctl preload-bundled >/dev/null 2>&1 || true
+            else
+                nice -n 19 /usr/local/sbin/r28s-androidctl preload-bundled >/dev/null 2>&1 || true
+            fi
         fi
     fi
 

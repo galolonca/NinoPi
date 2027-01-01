@@ -1,4 +1,4 @@
-# R28S-OS v2.1.4 — кастомная роутерная ОС для NanoPi R28S
+# R28S-OS v2.1.5 — кастомная роутерная ОС для NanoPi R28S
 
 Облегчённая автономная роутерная операционная система для **FriendlyElec NanoPi R28S (Rockchip RK3528A, 1 ГБ ОЗУ)** на базе **Alpine Linux v3.23 (`aarch64`)**, оптимизированного ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`** и единой веб-панели на **Go 1.25** (`r28s-webui`).
 
@@ -77,6 +77,11 @@
   - явный `HOME=/root` для `adb` и запуск `adb start-server` с закрытием FD `3..9` (не удерживает пайпы Go под OpenRC);
   - быстрый `status` через `cgroup v2 memory.current` + таймауты для `docker`/`adb`, `df_free_mb` с fallback для BusyBox, UTF-8-безопасный хвост логов и увеличенные таймауты WebUI (`25с` на `status`, `6 мин` на HTTP-ответ);
   - реальный вывод ошибок и fallback-запуск в `launch-apk` (`monkey` → `resolve-activity` + `am start` → `monkey`), `install-microg` и `install-apk` (повтор без `-g`, BusyBox-безопасный diff пакетов без `comm`/`/dev/fd`), понятные сообщения при таймауте/пустом ответе вместо `[object Object]` и пустого `500`.
+- **Ускорение и защита статусов `/api/sysinfo`, `/api/docker/status`, `/api/android/status` (v2.1.5):**
+  - удалён блокирующий `docker system df` из `r28s-dockerctl status` (заменён мгновенным `df -m`), убраны медленные `rc-service`/`rc-update` форки;
+  - в `r28s-sysinfo` заменён `df -Pk /` на BusyBox-безопасный `df -k /`, санитизация всех чисел и `basename`, безопасная сборка `leases` через `jq -cn`, мгновенные проверки `/run/openrc/started/*` + `pgrep`;
+  - в `r28s-androidctl status` 5 отдельных `adb shell` заменены одним запросом (<8с в худшем случае), `docker info`+`inspect` объединены, предзагрузка образа отложена (`sleep 15`) и запускается с `ionice -c 3 nice -n 19`;
+  - гарантирован `PATH` (`/usr/local/sbin:...`) и `HOME=/root` в `r28s-webui` и `childEnvWithHome()`, логирование `[500]` в `/var/log/r28s/webui.err` и постоянный баннер ошибки загрузки в UI.
 - Бэкап и восстановление конфигов (`r28s-backup`, включая `/etc/amnezia`, правила и перезапуск сервисов).
 - Инструменты диагностики в WebUI: `ping`, `mtr`, `dig`, Wake-on-LAN, `conntrack`, а также 7 read-only проверок (`hw`, `services`, `netinfo`, `nft`, `sbcheck`, `modules`, `mem`).
 - Предустановленные консольные утилиты: `htop`, `iftop`, `iotop`, `iptraf-ng`, `tcpdump`, `iperf3`, `nmap`, `fping`, `whois`, `curl`, `wget`, `jq`, `tmux`, `mc`, `vim`, `nano`, `rsync`.
@@ -85,7 +90,7 @@
 
 ## Прошивка и первый вход
 
-1. Скачайте **`r28s-os-2.1.4-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
+1. Скачайте **`r28s-os-2.1.5-nanopi-r28s-aarch64.img.xz`** из артефактов GitHub Actions или раздела **Releases**.
 2. Запишите образ на microSD (Raspberry Pi Imager, balenaEtcher, Rufus в режиме DD или `dd if=... of=/dev/sdX bs=4M status=progress conv=fsync`).
 3. Подключите кабели:
    - **LAN (`eth1`):** `192.168.10.1/24` (DHCP-сервер раздаёт `192.168.10.100–240`);

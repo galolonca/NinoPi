@@ -1,28 +1,57 @@
 #!/usr/bin/env bash
 # Output router telemetry as JSON for r28s-webui
 set -euo pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+safe_uint() {
+    local v="${1:-0}"
+    v="$(printf '%s' "${v}" | tr -d ' \t\r\n')"
+    case "${v}" in
+        ''|*[!0-9]*) echo "0" ;;
+        *) printf '%d\n' "$((10#${v}))" ;;
+    esac
+}
+
+safe_sint() {
+    local v="${1:-0}"
+    v="$(printf '%s' "${v}" | tr -d ' \t\r\n')"
+    case "${v}" in
+        -[0-9]*)
+            local abs="${v#-}"
+            case "${abs}" in
+                ''|*[!0-9]*) echo "0" ;;
+                *) printf '%d\n' "$(( -10#${abs} ))" ;;
+            esac
+            ;;
+        ''|*[!0-9]*) echo "0" ;;
+        *) printf '%d\n' "$((10#${v}))" ;;
+    esac
+}
 
 HOSTNAME_VAL="$(hostname 2>/dev/null || echo r28s-router)"
-KERNEL="$(uname -r)"
-UPTIME_SEC="$(awk '{print int($1)}' /proc/uptime)"
-LOAD_AVG="$(awk '{print $1" "$2" "$3}' /proc/loadavg)"
+KERNEL="$(uname -r 2>/dev/null || echo unknown)"
+UPTIME_SEC="$(safe_uint "$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)")"
+LOAD_AVG="$(awk '{print $1" "$2" "$3}' /proc/loadavg 2>/dev/null || echo '0.00 0.00 0.00')"
 
 # Memory (KiB -> MiB)
-MEM_TOTAL_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
-MEM_AVAIL_KB="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+MEM_TOTAL_KB="$(safe_uint "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)")"
+MEM_AVAIL_KB="$(safe_uint "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)")"
 MEM_USED_KB="$(( MEM_TOTAL_KB - MEM_AVAIL_KB ))"
-SWAP_TOTAL_KB="$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)"
-SWAP_FREE_KB="$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)"
+[ "${MEM_USED_KB}" -lt 0 ] && MEM_USED_KB=0
+SWAP_TOTAL_KB="$(safe_uint "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)")"
+SWAP_FREE_KB="$(safe_uint "$(awk '/^SwapFree:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)")"
 SWAP_USED_KB="$(( SWAP_TOTAL_KB - SWAP_FREE_KB ))"
+[ "${SWAP_USED_KB}" -lt 0 ] && SWAP_USED_KB=0
 
 # ZRAM stats (bytes -> MiB)
 ZRAM_USED_MB=0
 ZRAM_TOTAL_MB=0
 if [ -r /sys/block/zram0/disksize ]; then
-    ZRAM_TOTAL_MB="$(( $(cat /sys/block/zram0/disksize) / 1024 / 1024 ))"
+    ZRAM_BYTES="$(safe_uint "$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)")"
+    ZRAM_TOTAL_MB="$(( ZRAM_BYTES / 1024 / 1024 ))"
 fi
 if [ -r /sys/block/zram0/mm_stat ]; then
-    ZRAM_ORIG="$(awk '{print $1}' /sys/block/zram0/mm_stat)"
+    ZRAM_ORIG="$(safe_uint "$(awk '{print $1}' /sys/block/zram0/mm_stat 2>/dev/null || echo 0)")"
     ZRAM_USED_MB="$(( ZRAM_ORIG / 1024 / 1024 ))"
 fi
 
@@ -32,33 +61,41 @@ for tf in /sys/class/thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_in
     [ -r "${tf}" ] || continue
     tv="$(tr -d ' \t\r\n' < "${tf}" 2>/dev/null || echo 0)"
     case "${tv}" in ''|*[!0-9]*) continue ;; esac
+    tv="$((10#${tv}))"
     if [ "${tv}" -gt 0 ]; then
         TEMP_MC="${tv}"
         break
     fi
 done
 
-# Root disk (KiB -> MiB)
-DISK_LINE="$(df -Pk / | awk 'NR==2 {print $2, $3, $4}')"
-DISK_TOTAL_MB="$(( $(echo "${DISK_LINE}" | awk '{print $1}') / 1024 ))"
-DISK_USED_MB="$(( $(echo "${DISK_LINE}" | awk '{print $2}') / 1024 ))"
-DISK_FREE_MB="$(( $(echo "${DISK_LINE}" | awk '{print $3}') / 1024 ))"
+# Root disk (KiB -> MiB), BusyBox-safe
+DISK_TOTAL_MB=0
+DISK_USED_MB=0
+DISK_FREE_MB=0
+read -r dk_tot dk_used dk_free <<< "$(df -k / 2>/dev/null | awk 'END {if (NF>=5) print $(NF-4), $(NF-3), $(NF-2); else print 0, 0, 0}' || echo '0 0 0')"
+DISK_TOTAL_MB="$(( $(safe_uint "${dk_tot:-0}") / 1024 ))"
+DISK_USED_MB="$(( $(safe_uint "${dk_used:-0}") / 1024 ))"
+DISK_FREE_MB="$(( $(safe_uint "${dk_free:-0}") / 1024 ))"
 
 # Conntrack count
-CT_COUNT="$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo 0)"
-CT_MAX="$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo 0)"
+CT_COUNT="$(safe_uint "$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo 0)")"
+CT_MAX="$(safe_uint "$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo 0)")"
 
 # CPU snapshot (short 100ms delta)
-read -r _ u1 n1 s1 i1 w1 q1 sq1 _ < /proc/stat
-sleep 0.1
-read -r _ u2 n2 s2 i2 w2 q2 sq2 _ < /proc/stat
-TOT1="$((u1+n1+s1+i1+w1+q1+sq1))"
-TOT2="$((u2+n2+s2+i2+w2+q2+sq2))"
-IDLE_D="$(( (i2+w2) - (i1+w1) ))"
-TOT_D="$(( TOT2 - TOT1 ))"
 CPU_PCT=0
-if [ "${TOT_D}" -gt 0 ]; then
-    CPU_PCT="$(( (TOT_D - IDLE_D) * 100 / TOT_D ))"
+if read -r _ u1 n1 s1 i1 w1 q1 sq1 _ < /proc/stat 2>/dev/null; then
+    sleep 0.1
+    if read -r _ u2 n2 s2 i2 w2 q2 sq2 _ < /proc/stat 2>/dev/null; then
+        TOT1="$(( $(safe_uint "${u1:-0}") + $(safe_uint "${n1:-0}") + $(safe_uint "${s1:-0}") + $(safe_uint "${i1:-0}") + $(safe_uint "${w1:-0}") + $(safe_uint "${q1:-0}") + $(safe_uint "${sq1:-0}") ))"
+        TOT2="$(( $(safe_uint "${u2:-0}") + $(safe_uint "${n2:-0}") + $(safe_uint "${s2:-0}") + $(safe_uint "${i2:-0}") + $(safe_uint "${w2:-0}") + $(safe_uint "${q2:-0}") + $(safe_uint "${sq2:-0}") ))"
+        IDLE_D="$(( ($(safe_uint "${i2:-0}") + $(safe_uint "${w2:-0}")) - ($(safe_uint "${i1:-0}") + $(safe_uint "${w1:-0}")) ))"
+        TOT_D="$(( TOT2 - TOT1 ))"
+        if [ "${TOT_D}" -gt 0 ]; then
+            CPU_PCT="$(( (TOT_D - IDLE_D) * 100 / TOT_D ))"
+            [ "${CPU_PCT}" -lt 0 ] && CPU_PCT=0
+            [ "${CPU_PCT}" -gt 100 ] && CPU_PCT=100
+        fi
+    fi
 fi
 
 # Interfaces JSON
@@ -69,17 +106,17 @@ for p in /sys/class/net/*; do
     name="$(basename "${p}")"
     [ "${name}" = "lo" ] && continue
     state="$(cat "${p}/operstate" 2>/dev/null || echo unknown)"
-    speed="$(cat "${p}/speed" 2>/dev/null || echo 0)"
-    case "${speed}" in ''|*[!0-9-]*) speed=0 ;; esac
+    speed="$(safe_sint "$(cat "${p}/speed" 2>/dev/null || echo 0)")"
     carrier="$(cat "${p}/carrier" 2>/dev/null || echo 0)"
     case "${carrier}" in 0|1) ;; *) carrier=0 ;; esac
     mac="$(cat "${p}/address" 2>/dev/null || echo '')"
     driver=""
     if [ -L "${p}/device/driver" ]; then
-        driver="$(basename "$(readlink -f "${p}/device/driver" 2>/dev/null || true)")"
+        drv_path="$(readlink -f "${p}/device/driver" 2>/dev/null || true)"
+        [ -n "${drv_path}" ] && driver="$(basename "${drv_path}")"
     fi
-    rx="$(cat "${p}/statistics/rx_bytes" 2>/dev/null || echo 0)"
-    tx="$(cat "${p}/statistics/tx_bytes" 2>/dev/null || echo 0)"
+    rx="$(safe_uint "$(cat "${p}/statistics/rx_bytes" 2>/dev/null || echo 0)")"
+    tx="$(safe_uint "$(cat "${p}/statistics/tx_bytes" 2>/dev/null || echo 0)")"
     ip4="$(ip -4 -o addr show dev "${name}" 2>/dev/null | awk '{print $4}' | head -n1 || true)"
     [ "${FIRST}" -eq 1 ] || IFACES_JSON="${IFACES_JSON},"
     FIRST=0
@@ -122,7 +159,7 @@ for rh in /sys/bus/usb/devices/usb*; do
 done
 USB_ROOT_JSON="${USB_ROOT_JSON}]"
 
-LSUSB_OUT="$(lsusb 2>/dev/null || true)"
+LSUSB_OUT="$(timeout 3 lsusb 2>/dev/null || true)"
 USB_JSON="["
 UFIRST=1
 for u in /sys/bus/usb/devices/*; do
@@ -180,7 +217,8 @@ for u in /sys/bus/usb/devices/*; do
         esac
     }
     if [ "${is_hub}" = "true" ] && [ -L "${u}/driver" ]; then
-        add_drv "$(basename "$(readlink -f "${u}/driver" 2>/dev/null || true)")"
+        drv_path="$(readlink -f "${u}/driver" 2>/dev/null || true)"
+        [ -n "${drv_path}" ] && add_drv "$(basename "${drv_path}")"
     fi
 
     NET_JSON="["
@@ -201,7 +239,8 @@ for u in /sys/bus/usb/devices/*; do
             [ -n "${icls}" ] && [ "${icls}" != "00" ] && class_code="${icls}"
         fi
         if [ -L "${ifd}/driver" ]; then
-            add_drv "$(basename "$(readlink -f "${ifd}/driver" 2>/dev/null || true)")"
+            drv_path="$(readlink -f "${ifd}/driver" 2>/dev/null || true)"
+            [ -n "${drv_path}" ] && add_drv "$(basename "${drv_path}")"
         fi
         for nd in "${ifd}/net/"*; do
             [ -e "${nd}" ] || continue
@@ -220,8 +259,8 @@ for u in /sys/bus/usb/devices/*; do
             bn="$(basename "${bd}")"
             case "${SEEN_BLK}" in *",${bn},"*) continue ;; esac
             SEEN_BLK="${SEEN_BLK}${bn},"
-            bsize="$(lsblk -dn -o SIZE "/dev/${bn}" 2>/dev/null | head -n1 | xargs || echo '')"
-            bmnt="$(lsblk -rn -o MOUNTPOINT "/dev/${bn}" 2>/dev/null | awk 'NF{printf "%s%s", sep, $0; sep=","}' || echo '')"
+            bsize="$(timeout 3 lsblk -dn -o SIZE "/dev/${bn}" 2>/dev/null | head -n1 | xargs || echo '')"
+            bmnt="$(timeout 3 lsblk -rn -o MOUNTPOINT "/dev/${bn}" 2>/dev/null | awk 'NF{printf "%s%s", sep, $0; sep=","}' || echo '')"
             [ "${BFIRST}" -eq 1 ] || BLK_JSON="${BLK_JSON},"
             BFIRST=0
             BLK_JSON="${BLK_JSON}$(jq -cn --arg dev "${bn}" --arg size "${bsize}" --arg mounts "${bmnt}" '{dev:$dev,size:$size,mounts:$mounts}')"
@@ -293,34 +332,46 @@ for u in /sys/bus/usb/devices/*; do
         --argjson tty_devs "${TTY_JSON}" \
         '{port:$port,parent:$parent,depth:$depth,bus:$bus,devnum:$devnum,id:$id,manufacturer:$manufacturer,product:$product,serial:$serial,speed:$speed,max_power:$max_power,is_hub:$is_hub,hub_ports:$hub_ports,class_code:$class_code,category:$category,driver:$driver,net_ifaces:$net_ifaces,block_devs:$block_devs,tty_devs:$tty_devs}')"
 done
-USB_JSON="$(printf '%s]' "${USB_JSON}" | jq -c 'sort_by(.port | split(".") | map(split("-") | map(tonumber? // 0)))')"
+USB_JSON="$(printf '%s]' "${USB_JSON}" | jq -c 'sort_by(.port | split(".") | map(split("-") | map(tonumber? // 0)))' 2>/dev/null || echo '[]')"
 
 SD_PRESENT="false"
 [ -b /dev/mmcblk1 ] && SD_PRESENT="true"
 EMMC_PRESENT="false"
 [ -b /dev/mmcblk0 ] && EMMC_PRESENT="true"
 
-# DHCP leases JSON
+# DHCP leases JSON (safely escaped via jq)
 LEASES_JSON="["
 FIRST=1
 if [ -r /var/lib/misc/dnsmasq.leases ]; then
     while read -r exp mac ip host _rest; do
         [ -n "${ip}" ] || continue
-        host="${host//\"/}"
         [ "${FIRST}" -eq 1 ] || LEASES_JSON="${LEASES_JSON},"
         FIRST=0
-        LEASES_JSON="${LEASES_JSON}{\"expires\":${exp:-0},\"mac\":\"${mac}\",\"ip\":\"${ip}\",\"host\":\"${host}\"}"
+        LEASES_JSON="${LEASES_JSON}$(jq -cn \
+            --argjson expires "$(safe_uint "${exp:-0}")" \
+            --arg mac "${mac:-}" \
+            --arg ip "${ip}" \
+            --arg host "${host:-}" \
+            '{expires:$expires,mac:$mac,ip:$ip,host:$host}')"
     done < /var/lib/misc/dnsmasq.leases
 fi
 LEASES_JSON="${LEASES_JSON}]"
 
-# Service statuses JSON
+# Service statuses JSON (instant OpenRC state file + pgrep fallback — no slow rc-service forks)
 SVC_JSON="{"
 FIRST=1
 for s in r28s-network r28s-firewall r28s-webui r28s-vpn-watch dnsmasq sshd chronyd docker; do
     st="stopped"
-    if rc-service "${s}" status >/dev/null 2>&1; then
+    if [ -e "/run/openrc/started/${s}" ]; then
         st="running"
+    else
+        case "${s}" in
+            r28s-webui) pgrep -x r28s-webui >/dev/null 2>&1 && st="running" ;;
+            dnsmasq)    pgrep -x dnsmasq >/dev/null 2>&1 && st="running" ;;
+            sshd)       pgrep -x sshd >/dev/null 2>&1 && st="running" ;;
+            chronyd)    pgrep -x chronyd >/dev/null 2>&1 && st="running" ;;
+            docker)     pgrep -x dockerd >/dev/null 2>&1 && st="running" ;;
+        esac
     fi
     [ "${FIRST}" -eq 1 ] || SVC_JSON="${SVC_JSON},"
     FIRST=0

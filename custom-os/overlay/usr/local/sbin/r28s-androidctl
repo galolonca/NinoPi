@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # R28S-OS Android APK Sandbox (Redroid) + microG + tun0 router integration controller
 set -euo pipefail
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 CFG="/etc/r28s/config.json"
 [ -f "${CFG}" ] || CFG="/etc/r28s/config.default.json"
@@ -135,15 +136,25 @@ bundled_seed_matches() {
 }
 
 android_log_tail() {
-    local out=""
+    local dk_running="${1:-auto}" c_state="${2:-auto}" out=""
     if [ -r "${START_LOG}" ]; then
         out+="--- ${START_LOG} ---"$'\n'"$(tail -n 25 "${START_LOG}" 2>/dev/null || true)"$'\n'
     fi
     if [ -r /var/log/r28s/microg-install.log ]; then
         out+="--- /var/log/r28s/microg-install.log ---"$'\n'"$(tail -n 15 /var/log/r28s/microg-install.log 2>/dev/null || true)"$'\n'
     fi
-    if command -v docker >/dev/null 2>&1 && timeout 3 docker info >/dev/null 2>&1 && timeout 3 docker inspect "${CONTAINER}" >/dev/null 2>&1; then
-        out+="--- docker logs ${CONTAINER} ---"$'\n'"$(timeout 3 docker logs --tail 20 "${CONTAINER}" 2>&1 || true)"
+    if [ "${dk_running}" = "auto" ]; then
+        if command -v docker >/dev/null 2>&1 && timeout 2 docker info >/dev/null 2>&1; then
+            dk_running="true"
+        else
+            dk_running="false"
+        fi
+    fi
+    if [ "${dk_running}" = "true" ] && [ "${c_state}" = "auto" ]; then
+        c_state="$(timeout 2 docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)"
+    fi
+    if [ "${dk_running}" = "true" ] && [ "${c_state}" != "absent" ] && [ -n "${c_state}" ]; then
+        out+="--- docker logs ${CONTAINER} ---"$'\n'"$(timeout 2 docker logs --tail 20 "${CONTAINER}" 2>&1 || true)"
     fi
     printf '%s' "${out}" | tail -n 60
 }
@@ -208,6 +219,19 @@ adb_ready() {
     ensure_adb_server || return 1
     timeout 4 adb connect "${ADB_TARGET}" >/dev/null 2>&1 || true
     [ "$(timeout 4 adb -s "${ADB_TARGET}" get-state 2>/dev/null | tr -d '\r' || true)" = "device" ]
+}
+
+adb_ready_fast() {
+    command -v adb >/dev/null 2>&1 || return 1
+    if ! pgrep -x adb >/dev/null 2>&1; then
+        (
+            exec </dev/null >/dev/null 2>&1
+            for fd in 3 4 5 6 7 8 9; do eval "exec ${fd}>&-" 2>/dev/null || true; done
+            timeout 4 adb start-server >/dev/null 2>&1 || true
+        )
+    fi
+    timeout 2 adb connect "${ADB_TARGET}" >/dev/null 2>&1 || true
+    [ "$(timeout 2 adb -s "${ADB_TARGET}" get-state 2>/dev/null | tr -d '\r' || true)" = "device" ]
 }
 
 android_root_sh() {
@@ -278,7 +302,8 @@ cmd_status() {
     local op_stage=""
     local log_tail=""
 
-    image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
+    image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}" 2>/dev/null || echo "${DEFAULT_IMAGE}")"
+    [ -n "${image}" ] || image="${DEFAULT_IMAGE}"
     route_enabled="$(jq -r 'if .android.route_enabled == true then "true" else "false" end' "${CFG}" 2>/dev/null || echo false)"
     case "${route_enabled}" in true|false) ;; *) route_enabled="false" ;; esac
     route_mode="$(jq -r '.android.route_mode // "all"' "${CFG}" 2>/dev/null || echo all)"
@@ -315,15 +340,19 @@ cmd_status() {
     fi
 
     if command -v docker >/dev/null 2>&1; then
-        docker_version="$(timeout 4 docker info --format '{{.ServerVersion}}' 2>/dev/null || true)"
+        docker_version="$(timeout 3 docker info --format '{{.ServerVersion}}' 2>/dev/null || true)"
     fi
     if [ -n "${docker_version}" ]; then
         docker_running="true"
-        timeout 3 docker image inspect "${image}" >/dev/null 2>&1 && image_cached="true"
-        container_state="$(timeout 3 docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)"
+        timeout 2 docker image inspect "${image}" >/dev/null 2>&1 && image_cached="true"
+        local cinspect="" cid=""
+        cinspect="$(timeout 2 docker inspect -f '{{.State.Status}}|{{.Id}}' "${CONTAINER}" 2>/dev/null || true)"
+        if [ -n "${cinspect}" ]; then
+            IFS='|' read -r container_state cid <<< "${cinspect}"
+            [ -n "${container_state}" ] || container_state="absent"
+        fi
         if [ "${container_state}" = "running" ]; then
-            local cid cg_bytes="" cg_file raw_mem
-            cid="$(timeout 3 docker inspect -f '{{.Id}}' "${CONTAINER}" 2>/dev/null || true)"
+            local cg_bytes="" cg_file raw_mem
             if [ -n "${cid}" ]; then
                 for cg_file in \
                     "/sys/fs/cgroup/docker/${cid}/memory.current" \
@@ -336,7 +365,7 @@ cmd_status() {
             fi
             case "${cg_bytes}" in
                 ''|*[!0-9]*)
-                    raw_mem="$(timeout 3 docker stats --no-stream --format '{{.MemUsage}}' "${CONTAINER}" 2>/dev/null | awk '{print $1}' || true)"
+                    raw_mem="$(timeout 2 docker stats --no-stream --format '{{.MemUsage}}' "${CONTAINER}" 2>/dev/null | awk '{print $1}' || true)"
                     mem_mb="$(printf '%s' "${raw_mem}" | awk '
                         /GiB$/ { sub(/GiB$/,""); printf "%.0f", $1*1024; exit }
                         /MiB$/ { sub(/MiB$/,""); printf "%.0f", $1; exit }
@@ -351,38 +380,47 @@ cmd_status() {
             case "${mem_mb}" in ''|*[!0-9]*) mem_mb="0" ;; esac
             mem_mb="$((10#${mem_mb}))"
 
-            if adb_ready; then
+            if command -v adb >/dev/null 2>&1 && adb_ready_fast; then
                 adb_state="connected"
-                if [ "$(timeout 4 adb -s "${ADB_TARGET}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = "1" ]; then
-                    boot_completed="true"
-                fi
-                local pm3
-                pm3="$(timeout 4 adb -s "${ADB_TARGET}" shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort || true)"
-                if printf '%s\n' "${pm3}" | grep -qx 'com.google.android.gms'; then
-                    microg_installed="true"
-                fi
-                if printf '%s\n' "${pm3}" | grep -qx 'com.android.vending'; then
-                    fakestore_installed="true"
-                fi
-                if [ "${microg_installed}" = "true" ]; then
-                    if timeout 4 adb -s "${ADB_TARGET}" shell dumpsys package com.google.android.gms 2>/dev/null | grep -q 'android.permission.FAKE_PACKAGE_SIGNATURE: granted=true'; then
-                        sig_spoof="granted"
-                    elif timeout 4 adb -s "${ADB_TARGET}" shell pm list permissions 2>/dev/null | grep -q 'FAKE_PACKAGE_SIGNATURE'; then
-                        sig_spoof="supported_not_granted"
-                    else
-                        sig_spoof="missing_rom_patch"
+                local probe_out="" ln p pkg_lines=""
+                probe_out="$(timeout 4 adb -s "${ADB_TARGET}" shell '
+                    echo "BOOT=$(getprop sys.boot_completed 2>/dev/null)"
+                    echo "TUN=$(ip -o link show 2>/dev/null | awk -F": " "\$2 ~ /^tun/ {print \$2; exit}")"
+                    pm3="$(pm list packages -3 2>/dev/null | sed "s/^package://" | sort)"
+                    printf "%s\n" "${pm3}" | sed "/^$/d; s/^/PKG=/"
+                    if printf "%s\n" "${pm3}" | grep -qx "com.google.android.gms"; then
+                        if dumpsys package com.google.android.gms 2>/dev/null | grep -q "android.permission.FAKE_PACKAGE_SIGNATURE: granted=true"; then
+                            echo "SIG=granted"
+                        elif pm list permissions 2>/dev/null | grep -q "FAKE_PACKAGE_SIGNATURE"; then
+                            echo "SIG=supported_not_granted"
+                        else
+                            echo "SIG=missing_rom_patch"
+                        fi
                     fi
-                fi
-                tun_if="$(timeout 4 adb -s "${ADB_TARGET}" shell "ip -o link show | awk -F': ' '\$2 ~ /^tun/ {print \$2; exit}'" 2>/dev/null | tr -d '\r' || true)"
-                if [ -n "${pm3}" ]; then
-                    apks_json="$(printf '%s\n' "${pm3}" | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || echo '[]')"
+                ' 2>/dev/null | tr -d '\r' || true)"
+                while IFS= read -r ln; do
+                    case "${ln}" in
+                        BOOT=1) boot_completed="true" ;;
+                        TUN=*)  tun_if="${ln#TUN=}" ;;
+                        SIG=*)  sig_spoof="${ln#SIG=}" ;;
+                        PKG=*)
+                            p="${ln#PKG=}"
+                            [ -n "${p}" ] || continue
+                            [ "${p}" = "com.google.android.gms" ] && microg_installed="true"
+                            [ "${p}" = "com.android.vending" ] && fakestore_installed="true"
+                            pkg_lines="${pkg_lines}${p}"$'\n'
+                            ;;
+                    esac
+                done <<< "${probe_out}"
+                if [ -n "${pkg_lines}" ]; then
+                    apks_json="$(printf '%s' "${pkg_lines}" | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || echo '[]')"
                     [ -n "${apks_json}" ] || apks_json="[]"
                 fi
             fi
         fi
     fi
 
-    log_tail="$(android_log_tail)"
+    log_tail="$(android_log_tail "${docker_running}" "${container_state}")"
 
     jq -n \
         --argjson docker_running "${docker_running}" \
@@ -580,7 +618,15 @@ _import_bundled_image() {
     fi
     set_op_state "loading" "Распаковка встроенного образа Android (${image}, офлайн)..." 20 "import"
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Importing offline bundled image ${BUNDLED_TAR} (${image})..." >>"${START_LOG}"
-    if ! zstd -dc "${BUNDLED_TAR}" | docker load >>"${START_LOG}" 2>&1; then
+    local zstd_cmd=( zstd -dc "${BUNDLED_TAR}" )
+    if [ "${2:-0}" = "1" ]; then
+        if command -v ionice >/dev/null 2>&1; then
+            zstd_cmd=( ionice -c 3 nice -n 19 zstd -dc "${BUNDLED_TAR}" )
+        else
+            zstd_cmd=( nice -n 19 zstd -dc "${BUNDLED_TAR}" )
+        fi
+    fi
+    if ! "${zstd_cmd[@]}" | docker load >>"${START_LOG}" 2>&1; then
         set_op_state "error" "Не удалось распаковать встроенный образ Android (см. лог ниже)." 0 "error"
         return 1
     fi
@@ -609,7 +655,7 @@ cmd_preload_bundled() {
     other_op_worker_alive && return 0
     claim_op_pid
     printf '[%s] Boot-time offline preload for %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
-    if _import_bundled_image "${image}"; then
+    if _import_bundled_image "${image}" 1; then
         set_op_state "idle" "" 100 "done"
         echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Preload finished for ${image}." >>"${START_LOG}"
     fi
@@ -665,7 +711,8 @@ cmd_start() {
         image="$1"
         save_image_cfg "${image}"
     else
-        image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
+        image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}" 2>/dev/null || echo "${DEFAULT_IMAGE}")"
+    [ -n "${image}" ] || image="${DEFAULT_IMAGE}"
     fi
 
     ensure_docker
@@ -732,7 +779,8 @@ ensure_android_ready() {
     ensure_docker
     ensure_network
     local image
-    image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}")"
+    image="$(jq -r '.android.image // "redroid/redroid:11.0.0-latest"' "${CFG}" 2>/dev/null || echo "${DEFAULT_IMAGE}")"
+    [ -n "${image}" ] || image="${DEFAULT_IMAGE}"
     if docker image inspect "${image}" >/dev/null 2>&1; then
         set_op_state "starting" "Автозапуск контейнера Android..." 20 "container"
         printf '[%s] Auto-starting Android container for APK operation...\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"${START_LOG}"

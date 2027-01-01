@@ -613,15 +613,22 @@ func TestCmdErrMsg(t *testing.T) {
 	}
 
 	t.Setenv("HOME", "")
+	t.Setenv("PATH", "/bin:/usr/bin")
 	env := childEnvWithHome()
-	found := false
+	foundHome := false
+	foundPath := false
 	for _, kv := range env {
 		if kv == "HOME=/root" {
-			found = true
-			break
+			foundHome = true
+		}
+		if strings.HasPrefix(kv, "PATH=") && strings.Contains(kv, "/usr/local/sbin") {
+			foundPath = true
 		}
 	}
-	if !found {
+	if !foundHome {
 		t.Fatalf("expected HOME=/root in childEnvWithHome(), got %v", env)
+	}
+	if !foundPath {
+		t.Fatalf("expected /usr/local/sbin in PATH from childEnvWithHome(), got %v", env)
 	}
 }
