@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>NanoCore OS v3.0.0 — NanoPi R28S Router</title>
+  <title>NanoCore OS v3.1.0 — NanoPi R28S Router</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="desktop.css" />
 </head>
@@ -11,7 +11,7 @@
   <div id="global-loader" class="global-loader" aria-hidden="true"><div id="global-loader-fill" class="global-loader-fill"></div></div>
   <div id="login-view" class="login-wrap hidden">
     <form id="login-form" class="card login-card">
-      <h1>NanoCore OS <small class="muted" style="font-size:.55em;font-weight:500">v3.0.0</small></h1>
+      <h1>NanoCore OS <small class="muted" style="font-size:.55em;font-weight:500">v3.1.0</small></h1>
       <p class="muted" data-i18n="login_sub">Панель управления NanoCore OS (NanoPi R28S / RK3528A)</p>
       <label><span data-i18n="login_user">Логин</span> <input type="text" id="login-user" value="admin" autocomplete="username" required /></label>
       <label><span data-i18n="login_pass">Пароль</span> <input type="password" id="login-pass" placeholder="nanocore-admin" autocomplete="current-password" required /></label>
@@ -23,7 +23,7 @@
   <div id="app-view" class="app hidden">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-title">NanoCore OS <span class="muted" style="font-size:.75em;font-weight:500">v3.0.0</span></div>
+        <div class="brand-title">NanoCore OS <span class="muted" style="font-size:.75em;font-weight:500">v3.1.0</span></div>
         <div class="brand-sub" id="sb-host">NanoPi R28S</div>
       </div>
       <nav class="nav">
@@ -350,29 +350,18 @@
               <div class="grid-2">
                 <div class="card">
                   <h3>Настройки VPN-клиента</h3>
-                  <label>Ядро VPN-клиента
-                    <select id="vc-set-engine"><option value="sing-box">sing-box 1.12 (VLESS / Reality / Hysteria2 / TUIC / WG)</option></select>
-                  </label>
                   <label>Движок AmneziaWG
                     <select id="vc-set-awg-engine">
                       <option value="userspace">amneziawg-go (userspace — безопасно, без panic)</option>
                       <option value="kernel">Модуль ядра (amneziawg.ko)</option>
                     </select>
                   </label>
-                  <label>Правила маршрутизации
-                    <select id="vc-set-scope">
-                      <option value="shared">Общие для всех ядер</option>
-                      <option value="per_engine">Для каждого ядра отдельные</option>
-                    </select>
-                  </label>
                   <label class="switch"><input type="checkbox" id="vc-set-routelan" /><span>Весь трафик сети через VPN (TUN)</span></label>
                   <label class="switch"><input type="checkbox" id="vc-set-dnshijack" /><span>Перехват DNS (hijack-dns)</span></label>
-                  <label class="switch"><input type="checkbox" id="vc-set-killswitch" /><span>Kill Switch (блокировать выход LAN мимо VPN при активном профиле)</span></label>
+                  <label class="switch"><input type="checkbox" id="vc-set-killswitch" /><span>Kill Switch (жёстко блокировать выход LAN мимо VPN, даже при обрыве туннеля)</span></label>
                   <div class="grid-2" style="margin-top:8px">
                     <label>SOCKS порт <input type="number" id="vc-set-socks" value="10808" /></label>
                     <label>HTTP порт <input type="number" id="vc-set-http" value="10809" /></label>
-                    <label>TPROXY порт <input type="number" id="vc-set-tproxy" value="12345" /></label>
-                    <label>DNS порт <input type="number" id="vc-set-dnsport" value="1053" /></label>
                   </div>
                 </div>
                 <div class="card">
@@ -626,6 +615,7 @@
             <div class="card">
               <div class="row between"><h3>WireGuard (wg0)</h3><span id="badge-wg" class="badge">—</span></div>
               <div id="wg-live-info" class="muted small" style="margin-bottom:6px"></div>
+              <label class="switch" style="margin:6px 0"><input type="checkbox" id="wg-autostart" /><span>Автозапуск при загрузке</span></label>
               <textarea id="cfg-wg" rows="8" placeholder="[Interface]&#10;PrivateKey = ..."></textarea>
               <div class="row wrap gap">
                 <button class="btn" data-vpn="wg-save" data-i18n="save">Сохранить</button>
@@ -638,6 +628,7 @@
             <div class="card">
               <div class="row between"><h3>AmneziaWG (awg0)</h3><span id="badge-awg" class="badge">—</span></div>
               <div id="awg-live-info" class="muted small" style="margin-bottom:6px"></div>
+              <label class="switch" style="margin:6px 0"><input type="checkbox" id="awg-autostart" /><span>Автозапуск при загрузке</span></label>
               <textarea id="cfg-awg" rows="8" placeholder="[Interface]&#10;PrivateKey = ...&#10;Jc = 4"></textarea>
               <div class="row wrap gap">
                 <button class="btn" data-vpn="awg-save" data-i18n="save">Сохранить</button>
@@ -653,12 +644,19 @@
             </div>
             <div class="card">
               <div class="row between"><h3>OpenVPN</h3><span id="badge-ovpn" class="badge">—</span></div>
+              <label class="switch" style="margin:6px 0"><input type="checkbox" id="ovpn-autostart" /><span>Автозапуск при загрузке</span></label>
               <textarea id="cfg-ovpn" rows="10" placeholder="client&#10;dev tun"></textarea>
               <div class="row wrap gap">
                 <button class="btn" data-vpn="ovpn-save" data-i18n="save">Сохранить</button>
                 <button class="btn primary" data-vpn="ovpn-start" data-i18n="start">Запустить</button>
                 <button class="btn danger" data-vpn="ovpn-stop" data-i18n="stop">Остановить</button>
                 <label class="btn sm" style="margin:0;cursor:pointer">Импорт .ovpn<input type="file" id="imp-ovpn-file" accept=".ovpn,.conf,.txt" hidden /></label>
+              </div>
+              <div class="row wrap gap" style="margin-top:8px;align-items:center">
+                <input id="ovpn-auth-user" placeholder="Логин (auth-user-pass)" style="max-width:170px" />
+                <input id="ovpn-auth-pass" type="password" placeholder="Пароль" style="max-width:170px" />
+                <button class="btn sm" id="btn-ovpn-auth-save">Сохранить логин/пароль</button>
+                <span id="ovpn-auth-badge" class="badge">не заданы</span>
               </div>
               <pre id="ovpn-live-log" class="console" style="margin-top:8px;max-height:110px"></pre>
             </div>
@@ -1476,7 +1474,7 @@
       <div class="wiz-head">
         <div class="wiz-head-row">
           <div>
-            <h2>Добро пожаловать в NanoCore OS v3.0.0</h2>
+            <h2>Добро пожаловать в NanoCore OS v3.1.0</h2>
             <div class="muted small">Мастер первоначальной настройки (можно пропустить и открыть позже). Поля со звёздочкой <span class="req-star">*</span> обязательны; остальные можно оставить без изменений.</div>
           </div>
           <button type="button" class="win-btn close" id="wiz-close" title="Закрыть и пропустить">×</button>

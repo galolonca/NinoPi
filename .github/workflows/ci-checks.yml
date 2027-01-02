@@ -98,6 +98,20 @@ jobs:
               if re.search(r"sort[^|]*\|\s*head", sp.read_text(encoding="utf-8")):
                   errors.append(f"pipefail sort|head found: {sp}")
 
+          img_sh = (root / "custom-os/scripts/04-build-rootfs-image.sh").read_text(encoding="utf-8")
+          if "e2fsprogs-extra" not in img_sh:
+              errors.append("04-build-rootfs-image.sh missing e2fsprogs-extra (resize2fs)")
+
+          vpn_init = (root / "custom-os/overlay/etc/init.d/r28s-vpn").read_text(encoding="utf-8")
+          if ".active_id" in vpn_init:
+              errors.append("r28s-vpn init script still references .active_id")
+
+          actl = (root / "custom-os/overlay/usr/local/sbin/r28s-androidctl").read_text(encoding="utf-8")
+          if "docker system prune -af" in actl:
+              errors.append("r28s-androidctl must not run docker system prune -af")
+          if "from 172.16.0.0/12" in actl:
+              errors.append("r28s-androidctl must not add from 172.16.0.0/12 ip rule")
+
           if errors:
               for e in errors:
                   print("ERROR:", e, file=sys.stderr)

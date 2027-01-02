@@ -4,8 +4,17 @@
 description="NanoCore OS Zapret Anti-DPI (nfqws)"
 
 depend() {
-    need localmount r28s-firewall
-    after dnsmasq
+    need localmount
+    after r28s-network r28s-firewall r28s-vpn dnsmasq
+}
+
+status() {
+    if pgrep -x nfqws >/dev/null 2>&1; then
+        einfo "status: started"
+        return 0
+    fi
+    einfo "status: stopped"
+    return 3
 }
 
 start() {
@@ -27,7 +36,10 @@ start() {
 }
 
 stop() {
-    ebegin "Stopping Zapret Anti-DPI (nfqws)"
-    /usr/local/sbin/r28s-zapretctl stop >/dev/null 2>&1 || true
-    eend 0
+    if pgrep -x nfqws >/dev/null 2>&1 || nft list table inet r28s_zapret >/dev/null 2>&1; then
+        ebegin "Stopping Zapret Anti-DPI (nfqws)"
+        /usr/local/sbin/r28s-zapretctl stop >/dev/null 2>&1 || true
+        eend 0
+    fi
+    return 0
 }

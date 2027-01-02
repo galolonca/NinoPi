@@ -22,11 +22,17 @@ start() {
             i=$((i + 1))
         done
 
-        if [ -f "${store}" ] && [ -s /etc/sing-box/config.json ]; then
-            has_auto="$(jq -r '([.manual_profiles[]? | select(.auto_start == true)] | length) > 0 or (.active_id // "") != ""' "${store}" 2>/dev/null || echo "false")"
+        if [ -f "${store}" ]; then
+            has_auto="$(jq -r '([.manual_profiles[]? | select(.auto_start == true)] | length) > 0 or (.active_profile_id // "") != ""' "${store}" 2>/dev/null || echo "false")"
             if [ "${has_auto}" = "true" ]; then
-                echo "[$(date -u +%FT%TZ)] Starting sing-box auto-start profile" >> "${logf}"
-                /usr/local/sbin/r28s-vpnctl singbox-start >> "${logf}" 2>&1 || true
+                if [ -x /usr/local/bin/r28s-webui ]; then
+                    echo "[$(date -u +%FT%TZ)] Rebuilding sing-box config for active/auto-start profile" >> "${logf}"
+                    /usr/local/bin/r28s-webui -config /etc/r28s/config.json -rebuild-vpn >> "${logf}" 2>&1 || true
+                fi
+                if [ -s /etc/sing-box/config.json ]; then
+                    echo "[$(date -u +%FT%TZ)] Starting sing-box auto-start profile" >> "${logf}"
+                    /usr/local/sbin/r28s-vpnctl singbox-start >> "${logf}" 2>&1 || true
+                fi
             fi
         fi
 

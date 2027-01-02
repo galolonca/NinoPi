@@ -138,9 +138,9 @@ stop_op_worker() {
             ''|*[!0-9]*) ;;
             *)
                 if kill -0 "${pid}" 2>/dev/null; then
-                    kill "${pid}" 2>/dev/null || true
+                    kill -TERM -- "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
                     sleep 1
-                    kill -9 "${pid}" 2>/dev/null || true
+                    kill -KILL -- "-${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
                 fi
                 ;;
         esac
@@ -237,6 +237,12 @@ ensure_docker() {
 
 ensure_network() {
     if ! docker network inspect "${NET_NAME}" >/dev/null 2>&1; then
+        docker network create \
+            --driver bridge \
+            --subnet "${NET_SUBNET}" \
+            --gateway "${NET_GW}" \
+            -o com.docker.network.bridge.gateway_mode_ipv4=nat-unprotected \
+            "${NET_NAME}" >/dev/null 2>&1 || \
         docker network create \
             --driver bridge \
             --subnet "${NET_SUBNET}" \
@@ -353,6 +359,13 @@ adb_wake() {
 }
 
 cmd_adb_keepalive() {
+    other_op_worker_alive && return 0
+    if command -v flock >/dev/null 2>&1; then
+        (
+            exec 7>/run/r28s-apk-install.lock
+            flock -n 7 || exit 1
+        ) || return 0
+    fi
     command -v docker >/dev/null 2>&1 && timeout 3 docker info >/dev/null 2>&1 || return 0
     [ "$(timeout 3 docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)" = "running" ] || return 0
     if adb_ready_fast && adb_ping_ok; then
@@ -666,7 +679,7 @@ _create_and_boot_container() {
         fi
     else
         local swap_args=()
-        if [ -r /sys/fs/cgroup/memory.swap.max ]; then
+        if docker info --format '{{.SwapLimit}}' 2>/dev/null | grep -qx true; then
             swap_args+=( "--memory-swap=${swap_limit}m" )
         fi
         echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Creating container ${CONTAINER} from ${image}..." >>"${START_LOG}"
@@ -696,9 +709,9 @@ _create_and_boot_container() {
             }
     fi
 
-    # Wait up to 90s for Android boot completion, aborting early if container crashes
-    local i bc cstate elapsed pct
-    for i in $(seq 1 45); do
+    # Wait up to 240s for Android sys.boot_completed=1, aborting early if container crashes
+    local i bc cstate elapsed pct boot_ok=0
+    for i in $(seq 1 120); do
         cstate="$(docker inspect -f '{{.State.Status}}' "${CONTAINER}" 2>/dev/null || echo absent)"
         if [ "${cstate}" = "exited" ] || [ "${cstate}" = "dead" ] || [ "${cstate}" = "absent" ]; then
             {
@@ -712,19 +725,20 @@ _create_and_boot_container() {
         if adb_ready; then
             bc="$(adb -s "${ADB_TARGET}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             if [ "${bc}" = "1" ]; then
+                boot_ok=1
                 break
             fi
-            pct=$(( 75 + (i * 15) / 45 ))
+            pct=$(( 75 + (i * 15) / 120 ))
             [ "${pct}" -gt 90 ] && pct=90
             set_op_state "starting" "ADB подключён, завершение загрузки Android (${elapsed}с)..." "${pct}" "boot_finish"
         else
-            pct=$(( 35 + (i * 40) / 45 ))
+            pct=$(( 35 + (i * 40) / 120 ))
             set_op_state "starting" "Запуск системы Android и ожидание ADB (${elapsed}с)..." "${pct}" "boot"
         fi
         sleep 2
     done
 
-    if adb_ready; then
+    if [ "${boot_ok}" -eq 1 ]; then
         set_op_state "starting" "Оптимизация Android, keepalive ADB и синхронизация сети..." 93 "debloat" ""
         debloat_android
         configure_android_keepalive
@@ -732,10 +746,10 @@ _create_and_boot_container() {
         if [ "${keep_op}" != "1" ]; then
             set_op_state "idle" "" 100 "done" ""
         fi
-        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Android container ready (ADB connected)." >>"${START_LOG}"
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Android container ready (boot_completed=1)." >>"${START_LOG}"
         return 0
     fi
-    set_op_state "error" "Контейнер запущен, но ADB не ответил за 90с (см. лог ниже)" 0 "error"
+    set_op_state "error" "Контейнер запущен, но Android не завершил загрузку (sys.boot_completed!=1) за 240с (см. лог ниже)" 0 "error"
     return 1
 }
 
@@ -768,8 +782,8 @@ _import_bundled_image() {
     fi
     local avail_mb
     avail_mb="$(df_free_mb /var/lib/docker)"
-    if [ "${avail_mb}" -gt 0 ] && [ "${avail_mb}" -lt 1500 ]; then
-        set_op_state "error" "Недостаточно свободного места на карте памяти (${avail_mb} МБ свободно, нужно минимум 1500 МБ для распаковки Android)." 0 "error" ""
+    if [ "${avail_mb}" -gt 0 ] && [ "${avail_mb}" -lt 2000 ]; then
+        set_op_state "error" "Недостаточно свободного места на карте памяти (${avail_mb} МБ свободно, нужно минимум 2000 МБ для распаковки Android)." 0 "error" ""
         return 1
     fi
 
@@ -829,6 +843,7 @@ _import_bundled_image() {
     prev_ts="${start_ts}"
     prev_pos=0
     commit_pct=86
+    local z_reaped=0 z_rc=0 l_rc=0 load_err=""
 
     while kill -0 "${load_pid}" 2>/dev/null; do
         sleep 1
@@ -880,10 +895,11 @@ _import_bundled_image() {
             set_op_state "loading" "Распаковка образа Android (${raw_pct}%)" "${bar_pct}" "import" "${done_mb} / ${total_mb} МБ • ${speed_txt} • осталось ${eta_txt}"
         else
             # Check if zstd exited early with failure before EOF (prevents FIFO deadlock)
-            local z_chk=0
-            if [ "${prev_pos}" -lt "$(( total_bytes * 95 / 100 ))" ]; then
-                wait "${zstd_pid}" 2>/dev/null || z_chk=$?
-                if [ "${z_chk}" -ne 0 ]; then
+            if [ "${z_reaped}" -eq 0 ] && [ "${prev_pos}" -lt "$(( total_bytes * 95 / 100 ))" ]; then
+                z_reaped=1
+                z_rc=0
+                wait "${zstd_pid}" 2>/dev/null || z_rc=$?
+                if [ "${z_rc}" -ne 0 ]; then
                     kill "${load_pid}" 2>/dev/null || true
                     break
                 fi
@@ -894,11 +910,12 @@ _import_bundled_image() {
         fi
     done
 
-    local z_rc=0 l_rc=0 load_err=""
     if kill -0 "${zstd_pid}" 2>/dev/null; then
         kill "${zstd_pid}" 2>/dev/null || true
     fi
-    wait "${zstd_pid}" 2>/dev/null || z_rc=$?
+    if [ "${z_reaped}" -eq 0 ]; then
+        wait "${zstd_pid}" 2>/dev/null || z_rc=$?
+    fi
     wait "${load_pid}" 2>/dev/null || l_rc=$?
     zstd_pid=""
     load_pid=""
@@ -910,9 +927,9 @@ _import_bundled_image() {
     if [ "${z_rc}" -ne 0 ] || [ "${l_rc}" -ne 0 ] || ! docker image inspect "${image}" >/dev/null 2>&1; then
         echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] docker load failed (z_rc=${z_rc}, l_rc=${l_rc}): ${load_err}" >>"${START_LOG}"
         if [ "${retried}" = "0" ] && [ "${sha_ok}" -eq 1 ]; then
-            set_op_state "loading" "Очистка кэша Docker и повторная распаковка образа..." 10 "verify" "повтор после ошибки"
-            echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Pruning Docker cache and retrying offline import once..." >>"${START_LOG}"
-            docker system prune -af >/dev/null 2>&1 || true
+            set_op_state "loading" "Очистка образа Android и повторная распаковка..." 10 "verify" "повтор после ошибки"
+            echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Removing partial Android image and retrying offline import once..." >>"${START_LOG}"
+            docker rmi -f "${image}" >/dev/null 2>&1 || true
             if _import_bundled_image "${image}" "${is_bg}" 1; then
                 return 0
             fi
@@ -945,10 +962,16 @@ cmd_preload_bundled() {
     docker image inspect "${image}" >/dev/null 2>&1 && return 0
     other_op_worker_alive && return 0
     claim_op_pid
-    printf '[%s] Boot-time offline preload for %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >"${START_LOG}"
+    if [ -f "${START_LOG}" ] && [ "$(wc -c < "${START_LOG}" 2>/dev/null || echo 0)" -gt 262144 ]; then
+        tail -n 200 "${START_LOG}" > "${START_LOG}.tmp" && mv -f "${START_LOG}.tmp" "${START_LOG}"
+    fi
+    printf '[%s] Boot-time offline preload for %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${image}" >>"${START_LOG}"
     if _import_bundled_image "${image}" 1; then
         set_op_state "idle" "" 100 "done"
         echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Preload finished for ${image}." >>"${START_LOG}"
+        return 0
+    else
+        return 1
     fi
 }
 
@@ -1013,8 +1036,8 @@ cmd_start() {
         if bundled_seed_matches "${image}"; then
             local avail_mb
             avail_mb="$(df_free_mb /var/lib/docker)"
-            if [ "${avail_mb}" -gt 0 ] && [ "${avail_mb}" -lt 1500 ]; then
-                local smsg="Недостаточно свободного места на карте памяти (${avail_mb} МБ свободно, нужно минимум 1500 МБ для распаковки Android)."
+            if [ "${avail_mb}" -gt 0 ] && [ "${avail_mb}" -lt 2000 ]; then
+                local smsg="Недостаточно свободного места на карте памяти (${avail_mb} МБ свободно, нужно минимум 2000 МБ для распаковки Android)."
                 set_op_state "error" "${smsg}"
                 echo "${smsg}" >&2
                 exit 1
@@ -1251,6 +1274,10 @@ _install_microg_inner() {
 }
 
 cmd_install_microg() {
+    if command -v flock >/dev/null 2>&1; then
+        exec 7>/run/r28s-apk-install.lock
+        flock -w 30 7 || { echo "Другая установка APK уже выполняется" >&2; exit 1; }
+    fi
     claim_op_pid
     ensure_android_ready 1
     _install_microg_inner || exit 1
@@ -1340,6 +1367,10 @@ cmd_reinstall() {
 cmd_install_apk() {
     local apk_path="${1:-}"
     [ -s "${apk_path}" ] || { echo "APK file not found: ${apk_path}" >&2; exit 1; }
+    if command -v flock >/dev/null 2>&1; then
+        exec 7>/run/r28s-apk-install.lock
+        flock -w 30 7 || { echo "Другая установка APK уже выполняется" >&2; exit 1; }
+    fi
     claim_op_pid
     ensure_android_ready 1
 
@@ -1522,34 +1553,42 @@ cmd_route_sync() {
     fi
 
     # Resolve Android netd routing table corresponding to tun_if
-    tun_tbl="$(timeout 5 adb -s "${ADB_TARGET}" shell "ip route show table all | awk '/default .* dev ${tun_if} / {for(i=1;i<=NF;i++) if(\$i==\"table\") {print \$(i+1); exit}}'" 2>/dev/null | tr -d '\r' || true)"
+    tun_tbl="$(timeout 5 adb -s "${ADB_TARGET}" shell "ip route show table all | awk -v dev='${tun_if}' '\$1==\"default\" {for(i=1;i<NF;i++) if(\$i==\"dev\" && \$(i+1)==dev) {for(j=1;j<NF;j++) if(\$j==\"table\") {print \$(j+1); exit}}}'" 2>/dev/null | tr -d '\r' || true)"
     [ -n "${tun_tbl}" ] || tun_tbl="$(timeout 5 adb -s "${ADB_TARGET}" shell "ip rule show | awk '/lookup ${tun_if}|oif ${tun_if}/ {for(i=1;i<=NF;i++) if(\$i==\"lookup\") {print \$(i+1); exit}}'" 2>/dev/null | tr -d '\r' || true)"
 
+    local target_tbl="${tun_tbl:-280}" lan_net
+    lan_net="$(ip -o -4 route show dev br-lan scope link 2>/dev/null | awk '{print $1; exit}' || true)"
+    [ -n "${lan_net}" ] || lan_net="192.168.10.0/24"
+
+    # Use iif eth0 (not container subnet) so adbd replies never enter tun0, and -I FORWARD 1 above Android tetherctrl DROP
     android_root_sh "sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1; \
         iptables -t nat -C POSTROUTING -o ${tun_if} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o ${tun_if} -j MASQUERADE; \
-        iptables -C FORWARD -i eth0 -o ${tun_if} -j ACCEPT 2>/dev/null || iptables -A FORWARD -i eth0 -o ${tun_if} -j ACCEPT; \
-        iptables -C FORWARD -i ${tun_if} -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -i ${tun_if} -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT; \
-        ip rule del pref 50 from 192.168.0.0/16 2>/dev/null || true; \
-        ip rule del pref 51 from 10.0.0.0/8 2>/dev/null || true; \
-        ip rule del pref 52 from 172.16.0.0/12 2>/dev/null || true; \
-        if [ -n '${tun_tbl}' ]; then \
-            ip rule add pref 50 from 192.168.0.0/16 lookup ${tun_tbl}; \
-            ip rule add pref 51 from 10.0.0.0/8 lookup ${tun_tbl}; \
-            ip rule add pref 52 from 172.16.0.0/12 lookup ${tun_tbl}; \
-        else \
-            ip route replace default dev ${tun_if} table 280; \
-            ip rule add pref 50 from 192.168.0.0/16 lookup 280; \
-            ip rule add pref 51 from 10.0.0.0/8 lookup 280; \
-            ip rule add pref 52 from 172.16.0.0/12 lookup 280; \
-        fi" >/dev/null
+        iptables -C FORWARD -i eth0 -o ${tun_if} -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i eth0 -o ${tun_if} -j ACCEPT; \
+        iptables -C FORWARD -i ${tun_if} -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i ${tun_if} -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT; \
+        ip route replace ${NET_SUBNET} dev eth0 table main 2>/dev/null || true; \
+        ip route replace ${lan_net} via ${NET_GW} dev eth0 table main 2>/dev/null || true; \
+        if [ '${target_tbl}' = '280' ]; then ip route replace default dev ${tun_if} table 280; fi; \
+        R=\$(ip rule show); \
+        printf '%s\n' \"\$R\" | grep -q '^51:' && ip rule del pref 51 2>/dev/null || true; \
+        printf '%s\n' \"\$R\" | grep -q '^52:' && ip rule del pref 52 2>/dev/null || true; \
+        printf '%s\n' \"\$R\" | grep -qE '^47:.*to ${NET_SUBNET} lookup main' || { ip rule del pref 47 2>/dev/null || true; ip rule add pref 47 to ${NET_SUBNET} lookup main; }; \
+        printf '%s\n' \"\$R\" | grep -qE '^48:.*to ${lan_net} lookup main' || { ip rule del pref 48 2>/dev/null || true; ip rule add pref 48 to ${lan_net} lookup main; }; \
+        printf '%s\n' \"\$R\" | grep -qE '^50:.*iif eth0 lookup ${target_tbl}\$' || { ip rule add pref 50 iif eth0 lookup ${target_tbl}; while ip rule show | grep -qE '^50:.*' && ! ip rule show | grep -m1 '^50:' | grep -qE 'iif eth0 lookup ${target_tbl}\$'; do ip rule del pref 50 2>/dev/null || break; done; }" >/dev/null
 
     br_if="$(android_bridge_name)"
     if [ -n "${br_if}" ]; then
-        ip route replace default via "${ANDROID_IP}" dev "${br_if}" table 280
-        ip rule del fwmark 0x28 table 280 2>/dev/null || true
-        ip rule add pref 100 fwmark 0x28 table 280
+        if command -v iptables >/dev/null 2>&1 && iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+            iptables -C DOCKER-USER -i br-lan -o "${br_if}" -j ACCEPT >/dev/null 2>&1 || iptables -I DOCKER-USER 1 -i br-lan -o "${br_if}" -j ACCEPT >/dev/null 2>&1 || true
+            iptables -C DOCKER-USER -i "${br_if}" -o br-lan -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || iptables -I DOCKER-USER 1 -i "${br_if}" -o br-lan -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || true
+        fi
+        if ! ip route show table 280 2>/dev/null | grep -qF "default via ${ANDROID_IP} dev ${br_if}"; then
+            ip route replace default via "${ANDROID_IP}" dev "${br_if}" table 280
+        fi
+        if ! ip rule show 2>/dev/null | grep -qE '^100:.*fwmark 0x28 lookup 280$'; then
+            ip rule add pref 100 fwmark 0x28 table 280
+        fi
     fi
-    [ "${quiet}" -eq 1 ] || echo "Synced LAN -> Android ${tun_if} (table ${tun_tbl:-280})"
+    [ "${quiet}" -eq 1 ] || echo "Synced LAN -> Android ${tun_if} (table ${target_tbl})"
 }
 
 cmd_route_set() {
@@ -1576,7 +1615,11 @@ cmd_route_set() {
     ) || true
     CFG="/etc/r28s/config.json"
     /usr/local/sbin/r28s-fwapply >/dev/null 2>&1 || true
-    cmd_route_sync --quiet || true
+    (
+        exec </dev/null >/dev/null 2>&1
+        for fd in 3 4 5 6 7 8 9; do eval "exec ${fd}>&-" 2>/dev/null || true; done
+        exec setsid /usr/local/sbin/r28s-androidctl route-sync --quiet
+    ) &
     cmd_status
 }
 

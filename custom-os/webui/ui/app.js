@@ -1732,16 +1732,12 @@ function renderSubscriptions(st) {
 }
 
 function renderVCSettings(s) {
-  $("vc-set-engine").value = s.engine || "sing-box";
   if ($("vc-set-awg-engine")) $("vc-set-awg-engine").value = s.awg_engine || "userspace";
-  $("vc-set-scope").value = s.route_scope || "shared";
   $("vc-set-routelan").checked = !!s.route_lan;
   $("vc-set-dnshijack").checked = s.dns_hijack !== false;
   if ($("vc-set-killswitch")) $("vc-set-killswitch").checked = !!s.kill_switch;
   $("vc-set-socks").value = s.socks_port || 10808;
   $("vc-set-http").value = s.http_port || 10809;
-  $("vc-set-tproxy").value = s.tproxy_port || 12345;
-  $("vc-set-dnsport").value = s.dns_port || 1053;
   $("vc-set-ds").value = s.domain_strategy || "prefer_ipv4";
   $("vc-set-priv").value = s.private_outbound || "direct";
   $("vc-set-dns").value = s.dns_servers || "1.1.1.1, 8.8.8.8";
@@ -1872,8 +1868,8 @@ function renderZapret(z) {
   if ($("zp-log") && zp.log_tail) $("zp-log").textContent = zp.log_tail;
   $("zp-auto").checked = !!z.auto_start;
   $("zp-fw").checked = z.apply_fw !== false;
-  $("zp-no6").checked = z.disable_ipv6 !== false;
-  $("zp-icmp").checked = z.filter_icmp !== false;
+  $("zp-no6").checked = !!z.disable_ipv6;
+  $("zp-icmp").checked = !!z.filter_icmp;
   $("zp-tcp").value = z.tcp_ports || "80,443";
   $("zp-udp").value = z.udp_ports || "443";
   $("zp-flow").value = z.flow_offload || "donttouch";
@@ -1961,6 +1957,13 @@ async function loadNativeVPN() {
     setBadge("badge-awg", v.awg_up, v.awg_available ? "" : " (модуль не собран)");
     setBadge("badge-sb", v.singbox_up);
     setBadge("badge-ovpn", v.ovpn_up);
+    if ($("wg-autostart")) $("wg-autostart").checked = !!v.wg_auto_start;
+    if ($("awg-autostart")) $("awg-autostart").checked = !!v.awg_auto_start;
+    if ($("ovpn-autostart")) $("ovpn-autostart").checked = !!v.ovpn_auto_start;
+    if ($("ovpn-auth-badge")) {
+      $("ovpn-auth-badge").textContent = v.ovpn_auth_set ? "логин/пароль заданы" : "не заданы";
+      $("ovpn-auth-badge").className = "badge " + (v.ovpn_auth_set ? "ok" : "");
+    }
   } catch (e) { toast(e.message, true); }
 }
 
@@ -2901,16 +2904,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   // VPN Client Settings
   $("btn-vc-set-save").onclick = async () => {
     const settings = {
-      engine: $("vc-set-engine").value,
+      engine: "sing-box",
       awg_engine: $("vc-set-awg-engine").value,
-      route_scope: $("vc-set-scope").value,
       route_lan: $("vc-set-routelan").checked,
       dns_hijack: $("vc-set-dnshijack").checked,
       kill_switch: $("vc-set-killswitch").checked,
       socks_port: Number($("vc-set-socks").value) || 10808,
       http_port: Number($("vc-set-http").value) || 10809,
-      tproxy_port: Number($("vc-set-tproxy").value) || 12345,
-      dns_port: Number($("vc-set-dnsport").value) || 1053,
       domain_strategy: $("vc-set-ds").value,
       private_outbound: $("vc-set-priv").value,
       dns_servers: $("vc-set-dns").value,
@@ -3255,6 +3255,35 @@ document.addEventListener("DOMContentLoaded", async () => {
       } catch (e) { toast(e.message, true); }
     };
   });
+  [
+    ["wg-autostart", "wg-autostart"],
+    ["awg-autostart", "awg-autostart"],
+    ["ovpn-autostart", "ovpn-autostart"],
+  ].forEach(([id, action]) => {
+    const el = $(id);
+    if (!el) return;
+    el.onchange = async () => {
+      try {
+        await api("/api/vpn", { method: "POST", body: { action, enabled: el.checked } });
+        toast("Автозапуск " + (el.checked ? "включён" : "выключен"));
+      } catch (e) {
+        el.checked = !el.checked;
+        toast(e.message, true);
+      }
+    };
+  });
+  if ($("btn-ovpn-auth-save")) {
+    $("btn-ovpn-auth-save").onclick = async () => {
+      const username = ($("ovpn-auth-user").value || "").trim();
+      const password = $("ovpn-auth-pass").value || "";
+      try {
+        await api("/api/vpn", { method: "POST", body: { action: "ovpn-auth-save", username, password } });
+        $("ovpn-auth-pass").value = "";
+        toast(username || password ? "Логин/пароль OpenVPN сохранены" : "Данные OpenVPN очищены");
+        loadNativeVPN();
+      } catch (e) { toast(e.message, true); }
+    };
+  }
 
   // Network config & Port forwarding
   $("btn-pf-add").onclick = () => {

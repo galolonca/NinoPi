@@ -1,6 +1,48 @@
 #!/bin/sh
-# Background loop invoked by OpenRC r28s-vpn-watch service
+# Background loop invoked by OpenRC r28s-vpn-watch service:
+# - Syncs Android LAN -> tun0 routing every 5s
+# - Keeps ADB alive every 15s (skipped while APK install/worker active)
+# - Supervises active sing-box, WireGuard, AmneziaWG, OpenVPN & Zapret (nfqws) every 30s with backoff
+
+STORE="/etc/r28s/vpn-client.json"
 tick=0
+w_tick=0
+sb_fails=0 sb_cool=0
+wg_fails=0 wg_cool=0
+awg_fails=0 awg_cool=0
+ovpn_fails=0 ovpn_cool=0
+zp_fails=0 zp_cool=0
+
+check_svc() {
+    local name="$1" cond="$2" fails_var="$3" cool_var="$4" cmd="$5"
+    local cur_fails cur_cool
+    eval "cur_fails=\${${fails_var}}"
+    eval "cur_cool=\${${cool_var}}"
+
+    if [ "${cur_cool}" -gt 0 ]; then
+        cur_cool=$((cur_cool - 1))
+        eval "${cool_var}=${cur_cool}"
+        return 0
+    fi
+
+    if eval "${cond}"; then
+        eval "${fails_var}=0"
+        return 0
+    fi
+
+    if eval "${cmd}"; then
+        eval "${fails_var}=0"
+        eval "${cool_var}=0"
+    else
+        cur_fails=$((cur_fails + 1))
+        eval "${fails_var}=${cur_fails}"
+        if [ "${cur_fails}" -ge 3 ]; then
+            eval "${fails_var}=0"
+            eval "${cool_var}=10"
+        fi
+    fi
+}
+
 while true; do
     timeout 15 /usr/local/sbin/r28s-androidctl route-sync --quiet >/dev/null 2>&1 || true
     tick=$((tick + 1))
@@ -8,5 +50,45 @@ while true; do
         tick=0
         timeout 20 /usr/local/sbin/r28s-androidctl adb-keepalive >/dev/null 2>&1 || true
     fi
+
+    w_tick=$((w_tick + 1))
+    if [ "${w_tick}" -ge 6 ]; then
+        w_tick=0
+        if [ -f /run/r28s-singbox.want ] && [ -s /etc/sing-box/config.json ]; then
+            check_svc "sing-box" "pgrep -x sing-box >/dev/null 2>&1" sb_fails sb_cool \
+                "timeout 25 /usr/local/sbin/r28s-vpnctl singbox-start >/dev/null 2>&1"
+        else
+            sb_fails=0; sb_cool=0
+        fi
+
+        if [ -f /run/r28s-wg.want ]; then
+            check_svc "wg0" "ip link show wg0 >/dev/null 2>&1" wg_fails wg_cool \
+                "timeout 25 /usr/local/sbin/r28s-vpnctl wg-up >/dev/null 2>&1"
+        else
+            wg_fails=0; wg_cool=0
+        fi
+
+        if [ -f /run/r28s-awg.want ]; then
+            check_svc "awg0" "ip link show awg0 >/dev/null 2>&1" awg_fails awg_cool \
+                "timeout 25 /usr/local/sbin/r28s-vpnctl awg-up >/dev/null 2>&1"
+        else
+            awg_fails=0; awg_cool=0
+        fi
+
+        if [ -f /run/r28s-ovpn.want ]; then
+            check_svc "openvpn" "pgrep -x openvpn >/dev/null 2>&1" ovpn_fails ovpn_cool \
+                "timeout 25 /usr/local/sbin/r28s-vpnctl ovpn-start >/dev/null 2>&1"
+        else
+            ovpn_fails=0; ovpn_cool=0
+        fi
+
+        if [ -f /run/r28s-zapret.want ]; then
+            check_svc "nfqws" "pgrep -x nfqws >/dev/null 2>&1" zp_fails zp_cool \
+                "timeout 25 /usr/local/sbin/r28s-zapretctl start >/dev/null 2>&1"
+        else
+            zp_fails=0; zp_cool=0
+        fi
+    fi
+
     sleep 5
 done

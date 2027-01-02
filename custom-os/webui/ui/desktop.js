@@ -1,6 +1,6 @@
 "use strict";
 
-/* NanoCore OS v3.0.0 — Classic Desktop OS, File Manager, Terminal, Task Manager & First-Run Setup Wizard */
+/* NanoCore OS v3.1.0 — Classic Desktop OS, File Manager, Terminal, Task Manager & First-Run Setup Wizard */
 (function () {
   const BUILTIN_APPS = [
     { id: "dash", title: "Дашборд", icon: "📊", kind: "tab", tab: "dash", pinned: true },

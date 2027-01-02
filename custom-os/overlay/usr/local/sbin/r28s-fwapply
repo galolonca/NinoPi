@@ -278,8 +278,8 @@ fi
 
 OUTGOING_FWD_RULES=""
 CONTAINER_FWD_RULES=""
-if [ "${VPN_KILLSWITCH}" = "true" ] && [ "${VPN_ACTIVE}" -eq 1 ]; then
-    # VPN Kill Switch: LAN and container traffic may only traverse VPN/container interfaces, never raw WAN
+if [ "${VPN_KILLSWITCH}" = "true" ]; then
+    # Fail-closed VPN Kill Switch: LAN and container traffic may only traverse VPN/container interfaces, never raw WAN
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname { \"wg*\", \"awg*\", \"tun*\", \"br-*\", \"docker0\" } accept\n"
     OUTGOING_FWD_RULES="${OUTGOING_FWD_RULES}        iifname \"br-lan\" oifname \"${WAN_EGRESS}\" counter drop comment \"vpn_killswitch\"\n"
     CONTAINER_FWD_RULES="        iifname \"docker0\" oifname { \"docker0\", \"wg*\", \"awg*\", \"tun*\" } accept\n        iifname != \"br-lan\" iifname \"br-*\" oifname { \"br-*\", \"wg*\", \"awg*\", \"tun*\" } accept\n"
@@ -514,12 +514,9 @@ $(printf '%b' "${SMB_RULE_IN}")
 $(printf '%b' "${IDS_INPUT_RULES}")
 $(printf '%b' "${ICMP_RULES}")
 
-        # Trust LAN, Docker and native VPN interfaces for router management/DHCP/DNS
+        # Trust LAN and Docker bridges; VPN return traffic is handled by ct state established,related above
         iifname "br-lan" accept
         iifname "docker0" accept
-        iifname "wg*" accept
-        iifname "awg*" accept
-        iifname "tun*" accept
         iifname != "br-lan" iifname "br-*" accept
 
         # Optional guarded management access on WAN
@@ -609,6 +606,14 @@ fi
 
 if [ -n "${SAVED_AUTOBAN}" ]; then
     nft add element inet r28s autoban_v4 "{ ${SAVED_AUTOBAN//,/, } }" >/dev/null 2>&1 || true
+fi
+
+# Allow Docker 28+ isolated bridge forwarding between LAN and Android bridge
+if [ -n "${ANDROID_BR}" ] && command -v iptables >/dev/null 2>&1; then
+    if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+        iptables -C DOCKER-USER -i br-lan -o "${ANDROID_BR}" -j ACCEPT >/dev/null 2>&1 || iptables -I DOCKER-USER 1 -i br-lan -o "${ANDROID_BR}" -j ACCEPT >/dev/null 2>&1 || true
+        iptables -C DOCKER-USER -i "${ANDROID_BR}" -o br-lan -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || iptables -I DOCKER-USER 1 -i "${ANDROID_BR}" -o br-lan -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT >/dev/null 2>&1 || true
+    fi
 fi
 
 # Sync policy routing rule for Android VPN table 280 (only when Redroid is running AND table 280 has default route)

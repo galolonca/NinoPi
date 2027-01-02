@@ -110,7 +110,7 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 	}
 	clients := []ClientRoute{{IP: "192.168.10.50", Name: "TV", Action: "direct"}}
 
-	cfgBytes, err := buildSingBoxConfig([]VPNProfile{p}, rp, st.Settings, ad, clients, rulesDir)
+	cfgBytes, err := buildSingBoxConfig([]VPNProfile{p}, rp, st.Settings, ad, clients, rulesDir, "192.168.10.1")
 	if err != nil {
 		t.Fatalf("buildSingBoxConfig failed: %v", err)
 	}
@@ -120,6 +120,7 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 	for _, want := range []string{
 		`"type": "vless"`,
 		`"type": "tcp"`,
+		`"listen": "192.168.10.1"`,
 		`"stack": "gvisor"`,
 		`"packet_encoding": "xudp"`,
 		`"default_domain_resolver": "dns-direct"`,
@@ -135,7 +136,7 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 			t.Fatalf("missing expected sing-box 1.12 field %s in:\n%s", want, string(cfgBytes))
 		}
 	}
-	for _, forbid := range []string{`"outbound": "block"`, `"type": "block"`, `"adblock-adguard"`, `"geosite-youtube"`} {
+	for _, forbid := range []string{`"outbound": "block"`, `"type": "block"`, `"adblock-adguard"`, `"geosite-youtube"`, `"0.0.0.0"`} {
 		if bytes.Contains(cfgBytes, []byte(forbid)) {
 			t.Fatalf("unexpected legacy/missing rule_set field %s in:\n%s", forbid, string(cfgBytes))
 		}
@@ -146,9 +147,12 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseVPNURI reality failed: %v", err)
 	}
-	vrBytes, err := buildSingBoxConfig([]VPNProfile{vr}, rp, st.Settings, ad, nil, rulesDir)
+	vrBytes, err := buildSingBoxConfig([]VPNProfile{vr}, rp, st.Settings, ad, nil, rulesDir, "192.168.10.1")
 	if err != nil {
 		t.Fatalf("buildSingBoxConfig reality failed: %v", err)
+	}
+	if bytes.Contains(vrBytes, []byte(`"198.51.100.1/32"`)) {
+		t.Fatalf("VPN server IP must not be added to route_exclude_address:\n%s", string(vrBytes))
 	}
 	for _, want := range []string{
 		`"flow": "xtls-rprx-vision"`,
@@ -171,7 +175,7 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseVPNURI wireguard failed: %v", err)
 	}
-	wgBytes, err := buildSingBoxConfig([]VPNProfile{wgProf}, rp, st.Settings, ad, nil, rulesDir)
+	wgBytes, err := buildSingBoxConfig([]VPNProfile{wgProf}, rp, st.Settings, ad, nil, rulesDir, "192.168.10.1")
 	if err != nil {
 		t.Fatalf("buildSingBoxConfig wireguard failed: %v", err)
 	}
@@ -182,7 +186,7 @@ func TestVPNURIAndSingBoxBuilder(t *testing.T) {
 	}
 
 	// Verify urltest failover group when multiple profiles passed
-	foBytes, err := buildSingBoxConfig(batch, rp, st.Settings, ad, nil, rulesDir)
+	foBytes, err := buildSingBoxConfig(batch, rp, st.Settings, ad, nil, rulesDir, "192.168.10.1")
 	if err != nil {
 		t.Fatalf("buildSingBoxConfig failover failed: %v", err)
 	}
@@ -653,14 +657,72 @@ table inet r28s {
 	if err := validateZapretArgs("--filter-tcp=443 --dpi-desync=multisplit --dpi-desync-fake-tls=/usr/local/share/zapret/fake/tls_clienthello_www_google_com.bin"); err != nil {
 		t.Fatalf("expected safe zapret args, got %v", err)
 	}
+	if err := validateZapretArgs("--filter-tcp=443 --dpi-desync=multisplit --dpi-desync-fake-tls=${FAKE_DIR}/tls_clienthello_www_google_com.bin --dpi-desync-split-seqovl=${SEQOVL_SZ}"); err != nil {
+		t.Fatalf("expected safe placeholder zapret args, got %v", err)
+	}
 	for _, bad := range []string{
 		"--dpi-desync-fake-tls=/etc/r28s/auth.json",
+		"--dpi-desync-split-seqovl-pattern=/etc/shadow",
+		"--debug=@/tmp/pwn",
+		"--qnum=1",
+		"--uid=0",
+		"--filter-tcp=443 $(id)",
 		"--filter-tcp=443;id",
 		"--hostlist=/tmp/evil.txt",
 	} {
 		if err := validateZapretArgs(bad); err == nil {
 			t.Fatalf("expected zapret arg validation error for %q", bad)
 		}
+	}
+
+	// Normalize Zapret hosts
+	if got, err := normalizeZapretHost("https://YouTube.com/watch?v=1"); err != nil || got != "youtube.com" {
+		t.Fatalf("normalizeZapretHost url failed: got=%q err=%v", got, err)
+	}
+	if got, err := normalizeZapretHost("*.discord.gg"); err != nil || got != "discord.gg" {
+		t.Fatalf("normalizeZapretHost wildcard failed: got=%q err=%v", got, err)
+	}
+	if _, err := normalizeZapretHost("not a domain!!"); err == nil {
+		t.Fatal("expected invalid zapret host error")
+	}
+
+	// Default Zapret hosts and safe IPv6/ICMP defaults
+	defStore := defaultVPNClientStore()
+	if defStore.Zapret.DisableIPv6 || defStore.Zapret.FilterICMP {
+		t.Fatalf("expected DisableIPv6 and FilterICMP false by default, got %+v", defStore.Zapret)
+	}
+	hasYT := false
+	for _, h := range defStore.Zapret.HostsUser {
+		if h == "youtube.com" {
+			hasYT = true
+			break
+		}
+	}
+	if !hasYT {
+		t.Fatal("expected youtube.com in default Zapret HostsUser")
+	}
+
+	// Shadowsocks URI with trailing slash and plugin query param
+	ssPlug, err := parseVPNURI("ss://YWVzLTI1Ni1nY206cGFzcw%3D%3D@ss.example.com:8388/?plugin=obfs-local%3Bobfs%3Dhttp#SSPlug", "")
+	if err != nil {
+		t.Fatalf("parseVPNURI ss plugin failed: %v", err)
+	}
+	if ssPlug.Plugin != "obfs-local" || ssPlug.PluginOpts != "obfs=http" || ssPlug.Host != "ss.example.com" || ssPlug.Port != 8388 {
+		t.Fatalf("unexpected ss plugin profile: %+v", ssPlug)
+	}
+
+	// Failover profile isolation by ActiveSubID
+	foStore := defaultVPNClientStore()
+	foStore.ActiveMode = "failover"
+	foStore.ActiveSubID = "sub-b"
+	foStore.Subscriptions = []VPNSubscription{
+		{ID: "sub-a", Nodes: []VPNProfile{{ID: "a1", Name: "A1"}}},
+		{ID: "sub-b", Nodes: []VPNProfile{{ID: "b1", Name: "B1"}, {ID: "b2", Name: "B2"}}},
+	}
+	foStore.ActiveFailoverIDs = []string{"b2"}
+	gotFO := resolveActiveProfiles(foStore)
+	if len(gotFO) != 1 || gotFO[0].ID != "b2" {
+		t.Fatalf("expected failover isolated to b2 in sub-b, got %+v", gotFO)
 	}
 
 	subSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

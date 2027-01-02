@@ -42,34 +42,76 @@ start() {
     ebegin "Running NanoCore OS first-boot initialization"
 
     # Expand root partition (partition 2) to fill SD/eMMC
-    local root_src disk partnum resize_ok=1
+    local root_src base pk partnum disk part_sz disk_sz part_start unalloc new_sz resize_ok=0 sfdisk_rc=0
+    local rlog="/var/log/r28s/firstboot-resize.log"
     root_src="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
-    case "${root_src}" in
-        /dev/mmcblk*p2|/dev/sd*2)
-            partnum="2"
-            disk="${root_src%p2}"
-            if [ "${disk}" = "${root_src}" ]; then
-                disk="${root_src%2}"
-            fi
-            if [ -b "${disk}" ] && command -v sfdisk >/dev/null 2>&1 && command -v resize2fs >/dev/null 2>&1; then
-                resize_ok=0
-                command -v udevadm >/dev/null 2>&1 && udevadm settle 2>/dev/null || sleep 1
-                timeout 15 sfdisk --no-reread --force -N "${partnum}" "${disk}" <<'SFEOF' >/var/log/r28s/firstboot-resize.log 2>&1 || true
+    base="${root_src#/dev/}"
+    pk="$(lsblk -no PKNAME "${root_src}" 2>/dev/null | head -n1 | tr -d '[:space:]' || true)"
+    partnum="$(cat "/sys/class/block/${base}/partition" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [ -z "${pk}" ] || [ -z "${partnum}" ]; then
+        case "${base}" in
+            mmcblk[0-9]*p[0-9]*)
+                [ -z "${pk}" ] && pk="$(printf '%s' "${base}" | sed -E 's/p[0-9]+$//')"
+                [ -z "${partnum}" ] && partnum="$(printf '%s' "${base}" | sed -E 's/^.*p([0-9]+)$/\1/')"
+                ;;
+            sd[a-z]*[0-9]*)
+                [ -z "${pk}" ] && pk="$(printf '%s' "${base}" | sed -E 's/[0-9]+$//')"
+                [ -z "${partnum}" ] && partnum="$(printf '%s' "${base}" | sed -E 's/^[^0-9]+([0-9]+)$/\1/')"
+                ;;
+        esac
+    fi
+    disk=""
+    [ -n "${pk}" ] && disk="/dev/${pk}"
+
+    if [ -z "${root_src}" ] || [ ! -b "${disk}" ] || [ -z "${partnum}" ]; then
+        echo "[$(date -u +%FT%TZ)] ERROR: Unable to resolve rootfs disk/partition (root_src=${root_src:-empty}, disk=${disk:-empty}, partnum=${partnum:-empty})" >>"${rlog}" 2>&1 || true
+    elif ! command -v sfdisk >/dev/null 2>&1; then
+        echo "[$(date -u +%FT%TZ)] ERROR: sfdisk not found; cannot expand ${root_src}" >>"${rlog}" 2>&1 || true
+    elif ! command -v resize2fs >/dev/null 2>&1; then
+        echo "[$(date -u +%FT%TZ)] ERROR: resize2fs not found (install e2fsprogs-extra); cannot expand ${root_src}" >>"${rlog}" 2>&1 || true
+    else
+        part_sz="$(cat "/sys/class/block/${base}/size" 2>/dev/null || echo 0)"
+        disk_sz="$(cat "/sys/class/block/${pk}/size" 2>/dev/null || echo 0)"
+        part_start="$(cat "/sys/class/block/${base}/start" 2>/dev/null || echo 0)"
+        case "${part_sz}" in ''|*[!0-9]*) part_sz=0 ;; esac
+        case "${disk_sz}" in ''|*[!0-9]*) disk_sz=0 ;; esac
+        case "${part_start}" in ''|*[!0-9]*) part_start=0 ;; esac
+        unalloc=$(( disk_sz - part_start - part_sz ))
+        echo "[$(date -u +%FT%TZ)] Resize check: root=${root_src} disk=${disk} part=${partnum} start=${part_start} part_sz=${part_sz} disk_sz=${disk_sz} unalloc=${unalloc}" >>"${rlog}" 2>&1 || true
+
+        command -v udevadm >/dev/null 2>&1 && udevadm settle 2>/dev/null || sleep 1
+        sfdisk_rc=0
+        if [ "${unalloc}" -gt 32768 ]; then
+            timeout 15 sfdisk --no-reread --force -N "${partnum}" "${disk}" <<'SFEOF' >>"${rlog}" 2>&1 || sfdisk_rc=$?
 , +
 SFEOF
-                if command -v partx >/dev/null 2>&1; then
-                    timeout 10 partx -u "${disk}" >>/var/log/r28s/firstboot-resize.log 2>&1 || true
-                elif command -v partprobe >/dev/null 2>&1; then
-                    timeout 10 partprobe "${disk}" >>/var/log/r28s/firstboot-resize.log 2>&1 || true
-                fi
-                sleep 1
-                if timeout 300 resize2fs "${root_src}" >>/var/log/r28s/firstboot-resize.log 2>&1; then
-                    resize_ok=1
-                fi
-                sync
+            if [ "${sfdisk_rc}" -ne 0 ]; then
+                echo "[$(date -u +%FT%TZ)] ERROR: sfdisk failed with rc=${sfdisk_rc}" >>"${rlog}" 2>&1 || true
             fi
-            ;;
-    esac
+            if command -v partx >/dev/null 2>&1; then
+                timeout 10 partx -u "${disk}" >>"${rlog}" 2>&1 || true
+            elif command -v partprobe >/dev/null 2>&1; then
+                timeout 10 partprobe "${disk}" >>"${rlog}" 2>&1 || true
+            fi
+            sleep 1
+        fi
+
+        if [ "${sfdisk_rc}" -eq 0 ]; then
+            if timeout 300 resize2fs "${root_src}" >>"${rlog}" 2>&1; then
+                new_sz="$(cat "/sys/class/block/${base}/size" 2>/dev/null || echo 0)"
+                case "${new_sz}" in ''|*[!0-9]*) new_sz=0 ;; esac
+                if [ "${new_sz}" -gt "${part_sz}" ] || [ "${unalloc}" -le 32768 ]; then
+                    resize_ok=1
+                    echo "[$(date -u +%FT%TZ)] OK: rootfs resize complete (old_sz=${part_sz} new_sz=${new_sz} unalloc=${unalloc})" >>"${rlog}" 2>&1 || true
+                else
+                    echo "[$(date -u +%FT%TZ)] ERROR: partition size did not grow (old_sz=${part_sz} new_sz=${new_sz} unalloc=${unalloc})" >>"${rlog}" 2>&1 || true
+                fi
+            else
+                echo "[$(date -u +%FT%TZ)] ERROR: resize2fs failed for ${root_src}" >>"${rlog}" 2>&1 || true
+            fi
+        fi
+        sync
+    fi
 
     # Generate SSH host keys if missing
     if command -v ssh-keygen >/dev/null 2>&1; then
@@ -79,7 +121,7 @@ SFEOF
     if [ "${resize_ok}" -eq 1 ]; then
         touch "${marker}"
     else
-        echo "WARN: rootfs resize failed; will retry on next boot" >>/var/log/r28s/firstboot-resize.log 2>&1 || true
+        echo "[$(date -u +%FT%TZ)] WARN: rootfs resize failed; will retry on next boot" >>"${rlog}" 2>&1 || true
     fi
     eend 0
 }

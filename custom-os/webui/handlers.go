@@ -124,6 +124,7 @@ func runCmd(timeout time.Duration, name string, args ...string) ([]byte, error) 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = childEnvWithHome()
 	return cmd.CombinedOutput()
 }
@@ -132,6 +133,7 @@ func runCmdStdin(timeout time.Duration, stdin string, name string, args ...strin
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = childEnvWithHome()
 	cmd.Stdin = strings.NewReader(stdin)
 	return cmd.CombinedOutput()
@@ -141,6 +143,7 @@ func runCmdStdout(timeout time.Duration, name string, args ...string) ([]byte, e
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Env = childEnvWithHome()
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
@@ -677,18 +680,21 @@ func (s *Server) handleVPNGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVPNPost(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Action  string `json:"action"`
-		Content string `json:"content"`
+		Action   string `json:"action"`
+		Content  string `json:"content"`
+		Enabled  bool   `json:"enabled"`
+		Username string `json:"username"`
+		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 512*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
 	allowed := map[string]bool{
-		"wg-save": true, "wg-genkey": true, "wg-up": true, "wg-down": true,
-		"awg-save": true, "awg-up": true, "awg-down": true,
+		"wg-save": true, "wg-genkey": true, "wg-up": true, "wg-down": true, "wg-autostart": true,
+		"awg-save": true, "awg-up": true, "awg-down": true, "awg-autostart": true,
 		"singbox-save": true, "singbox-start": true, "singbox-stop": true,
-		"ovpn-save": true, "ovpn-start": true, "ovpn-stop": true,
+		"ovpn-save": true, "ovpn-start": true, "ovpn-stop": true, "ovpn-autostart": true, "ovpn-auth-save": true,
 	}
 	if !allowed[req.Action] {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid vpn action"})
@@ -703,6 +709,50 @@ func (s *Server) handleVPNPost(w http.ResponseWriter, r *http.Request) {
 		writeRawJSON(w, http.StatusOK, out)
 		return
 	}
+	switch req.Action {
+	case "wg-autostart", "awg-autostart", "ovpn-autostart":
+		s.mu.Lock()
+		st := s.loadVPNStoreLocked()
+		switch req.Action {
+		case "wg-autostart":
+			st.WGAutoStart = req.Enabled
+		case "awg-autostart":
+			st.AWGAutoStart = req.Enabled
+		case "ovpn-autostart":
+			st.OVPNAutoStart = req.Enabled
+		}
+		err := s.saveVPNStoreLocked(st)
+		s.mu.Unlock()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		statusOut, _ := runCmdStdout(10*time.Second, "/usr/local/sbin/r28s-vpnctl", "status")
+		writeRawJSON(w, http.StatusOK, statusOut)
+		return
+	case "ovpn-auth-save":
+		if strings.ContainsAny(req.Username, "\r\n") || strings.ContainsAny(req.Password, "\r\n") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Логин/пароль не должны содержать переносы строк"})
+			return
+		}
+		authFile := "/etc/openvpn/auth.txt"
+		if req.Username == "" && req.Password == "" {
+			_ = os.Remove(authFile)
+		} else {
+			if err := os.MkdirAll("/etc/openvpn", 0700); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			content := req.Username + "\n" + req.Password + "\n"
+			if err := os.WriteFile(authFile, []byte(content), 0600); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		statusOut, _ := runCmdStdout(10*time.Second, "/usr/local/sbin/r28s-vpnctl", "status")
+		writeRawJSON(w, http.StatusOK, statusOut)
+		return
+	}
 	var (
 		out []byte
 		err error
@@ -710,7 +760,9 @@ func (s *Server) handleVPNPost(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(req.Action, "-save") {
 		out, err = runCmdStdin(15*time.Second, req.Content, "/usr/local/sbin/r28s-vpnctl", req.Action)
 	} else {
+		s.vpnOpMu.Lock()
 		out, err = runCmd(30*time.Second, "/usr/local/sbin/r28s-vpnctl", req.Action)
+		s.vpnOpMu.Unlock()
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
@@ -814,53 +866,77 @@ func (s *Server) handleAndroidAction(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAndroidAPKUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAPKUploadBytes)
-	if err := r.ParseMultipartForm(16 << 20); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Ошибка загрузки файла: " + err.Error()})
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Ошибка чтения multipart-потока: " + err.Error()})
 		return
 	}
+	var (
+		tmpPath string
+		found   bool
+	)
 	defer func() {
-		if r.MultipartForm != nil {
-			_ = r.MultipartForm.RemoveAll()
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
 		}
 	}()
-	file, header, err := r.FormFile("apk")
-	if err != nil {
+	for {
+		part, perr := mr.NextPart()
+		if perr == io.EOF {
+			break
+		}
+		if perr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Ошибка загрузки файла: " + perr.Error()})
+			return
+		}
+		if part.FormName() != "apk" {
+			_ = part.Close()
+			continue
+		}
+		fname := part.FileName()
+		if !strings.HasSuffix(strings.ToLower(fname), ".apk") {
+			_ = part.Close()
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Поддерживаются только файлы .apk"})
+			return
+		}
+		tmpDir := "/var/lib/r28s/apks"
+		_ = os.MkdirAll(tmpDir, 0700)
+		tmpFile, terr := os.CreateTemp(tmpDir, "upload-*.apk")
+		if terr != nil {
+			// Recover if rootfs slipped read-only; try persistent /var/tmp before RAM /tmp
+			_, _ = runCmd(5*time.Second, "mount", "-o", "remount,rw", "/")
+			_ = os.MkdirAll(tmpDir, 0700)
+			tmpFile, terr = os.CreateTemp(tmpDir, "upload-*.apk")
+			if terr != nil {
+				for _, fallbackDir := range []string{"/var/tmp/r28s-apks", "/tmp/r28s-apks"} {
+					_ = os.MkdirAll(fallbackDir, 0700)
+					tmpFile, terr = os.CreateTemp(fallbackDir, "upload-*.apk")
+					if terr == nil {
+						break
+					}
+				}
+				if terr != nil {
+					_ = part.Close()
+					writeCmdError(w, r, []byte("Не удалось сохранить APK (SD-карта в режиме только для чтения и нет места): "+terr.Error()), terr)
+					return
+				}
+			}
+		}
+		tmpPath = tmpFile.Name()
+		_, cerr := io.Copy(tmpFile, part)
+		_ = part.Close()
+		_ = tmpFile.Close()
+		if cerr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": cerr.Error()})
+			return
+		}
+		found = true
+		break
+	}
+	if !found {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Не найден файл apk"})
 		return
 	}
-	defer file.Close()
-
-	if !strings.HasSuffix(strings.ToLower(header.Filename), ".apk") {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Поддерживаются только файлы .apk"})
-		return
-	}
-	tmpDir := "/var/lib/r28s/apks"
-	_ = os.MkdirAll(tmpDir, 0700)
-	tmpFile, err := os.CreateTemp(tmpDir, "upload-*.apk")
-	if err != nil {
-		// Recover if rootfs slipped read-only; fall back to RAM tmpfs so APK upload still works
-		_, _ = runCmd(5*time.Second, "mount", "-o", "remount,rw", "/")
-		_ = os.MkdirAll(tmpDir, 0700)
-		tmpFile, err = os.CreateTemp(tmpDir, "upload-*.apk")
-		if err != nil {
-			tmpDir = "/tmp/r28s-apks"
-			_ = os.MkdirAll(tmpDir, 0700)
-			tmpFile, err = os.CreateTemp(tmpDir, "upload-*.apk")
-			if err != nil {
-				writeCmdError(w, r, []byte("Не удалось сохранить APK (SD-карта в режиме только для чтения и нет места в /tmp): "+err.Error()), err)
-				return
-			}
-		}
-	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
-
-	if _, err := io.Copy(tmpFile, file); err != nil {
-		tmpFile.Close()
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	tmpFile.Close()
 
 	out, err := runCmd(5*time.Minute, "/usr/local/sbin/r28s-androidctl", "install-apk", tmpPath)
 	if err != nil {

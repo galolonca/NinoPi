@@ -43,12 +43,14 @@ else
     bad "1/13 Partition p1 overlaps U-Boot area (start=${P1_START})"
 fi
 
-# 2. U-Boot @ 32 KiB magic & byte-exact match
+# 2. U-Boot @ 32 KiB magic, no overlap with p1, & byte-exact match
 MAGIC="$(dd if="${IMG}" bs=1 skip=32768 count=4 status=none | tr -cd 'A-Z')"
 if [ -s "${UB_BIN}" ]; then
     USIZE="$(stat -c '%s' "${UB_BIN}")"
-    if [ "${MAGIC}" = "RKNS" ] && dd if="${IMG}" bs=1 skip=32768 count="${USIZE}" status=none | cmp -s - "${UB_BIN}"; then
-        ok "2/13 U-Boot @32 KiB matches artifact (${USIZE} B, magic=${MAGIC})"
+    if [ $(( 32768 + USIZE )) -gt $(( P1_START * 512 )) ]; then
+        bad "2/13 U-Boot @32 KiB overlaps p1 (end=$(( 32768 + USIZE )) > $(( P1_START * 512 )))"
+    elif [ "${MAGIC}" = "RKNS" ] && dd if="${IMG}" bs=1 skip=32768 count="${USIZE}" status=none | cmp -s - "${UB_BIN}"; then
+        ok "2/13 U-Boot @32 KiB matches artifact (${USIZE} B, magic=${MAGIC}, no p1 overlap)"
     else
         bad "2/13 U-Boot @32 KiB mismatch (magic=${MAGIC})"
     fi
@@ -67,16 +69,19 @@ KM="$(dd if="${MNT}/boot/Image" bs=1 skip=56 count=4 status=none 2>/dev/null | o
 DM="$(dd if="${MNT}/boot/dtbs/rockchip/rk3528-nanopi-r28s.dtb" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
 [ "${DM}" = "d00dfeed" ] && ok "4/13 DTB rk3528-nanopi-r28s.dtb FDT magic OK" || bad "4/13 DTB magic=${DM}"
 
-# 5. boot.scr/uInit/initrd.img magic + extlinux.conf LABEL=R28SROOT check
+# 5. boot.scr/uInit/initrd.img magic + extlinux.conf LABEL=R28SROOT + FS labels check
 SM="$(dd if="${MNT}/boot/boot.scr" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
 UM="$(dd if="${MNT}/boot/uInit" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
 IM="$(dd if="${MNT}/boot/initrd.img" bs=1 count=2 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n' || true)"
+BOOT_LBL="$(blkid -s LABEL -o value "$(findmnt -n -o SOURCE "${MNT}/boot" 2>/dev/null || true)" 2>/dev/null || true)"
+ROOT_LBL="$(blkid -s LABEL -o value "$(findmnt -n -o SOURCE "${MNT}" 2>/dev/null || true)" 2>/dev/null || true)"
 if [ "${SM}" = "27051956" ] && [ "${UM}" = "27051956" ] && [ "${IM}" = "1f8b" ] \
+    && [ "${BOOT_LBL}" = "R28SBOOT" ] && [ "${ROOT_LBL}" = "R28SROOT" ] \
     && grep -q 'INITRD /initrd.img' "${MNT}/boot/extlinux/extlinux.conf" 2>/dev/null \
     && grep -q 'root=LABEL=R28SROOT' "${MNT}/boot/extlinux/extlinux.conf" 2>/dev/null; then
-    ok "5/13 boot.scr/uInit/initrd.img/extlinux.conf valid (LABEL=R28SROOT)"
+    ok "5/13 boot.scr/uInit/initrd.img/extlinux.conf & FS labels valid (R28SBOOT/R28SROOT)"
 else
-    bad "5/13 Boot metadata mismatch (boot.scr=${SM}, uInit=${UM}, initrd=${IM})"
+    bad "5/13 Boot metadata/label mismatch (boot.scr=${SM}, uInit=${UM}, initrd=${IM}, boot_lbl=${BOOT_LBL}, root_lbl=${ROOT_LBL})"
 fi
 
 # 6. Lean kernel config assertions (initrd/reset-gpio/binder/zram/nftables ON; DRM/SOUND/MEDIA OFF)
@@ -117,7 +122,7 @@ fi
 
 # 8. Key Alpine router/container binaries present
 MISSING_BINS=""
-for b in nft dnsmasq docker dockerd containerd runc nfqws awg awg-quick adb sing-box wg jq hostapd iw lsusb zstd; do
+for b in nft dnsmasq docker dockerd containerd runc nfqws awg awg-quick adb sing-box wg jq hostapd iw lsusb zstd resize2fs sfdisk findmnt partx lsblk; do
     found=0
     for d in bin sbin usr/bin usr/sbin usr/local/bin usr/local/sbin; do
         if [ -x "${MNT}/${d}/${b}" ] || [ -L "${MNT}/${d}/${b}" ]; then
@@ -193,6 +198,15 @@ fi
 if grep -q -- '-v /dev/binderfs:/dev/binderfs' "${MNT}/usr/local/sbin/r28s-androidctl" 2>/dev/null; then
     BAD_SCRIPTS="${BAD_SCRIPTS} binderfs-mount-in-androidctl"
 fi
+if grep -q '\.active_id' "${MNT}/etc/init.d/r28s-vpn" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} stale-active_id-in-r28s-vpn"
+fi
+if grep -q 'docker system prune -af' "${MNT}/usr/local/sbin/r28s-androidctl" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} docker-prune-af-in-androidctl"
+fi
+if grep -q 'from 172\.16\.0\.0/12' "${MNT}/usr/local/sbin/r28s-androidctl" 2>/dev/null; then
+    BAD_SCRIPTS="${BAD_SCRIPTS} bad-172-rule-in-androidctl"
+fi
 [ -z "${BAD_SCRIPTS}" ] && ok "10/13 Overlay scripts LF-only, executable, and regression-free" || bad "10/13 Script issues:${BAD_SCRIPTS}"
 
 # 11. AIC8800D80 SDIO Wi-Fi 6 modules, modules.dep, firmware & /etc/modules autoload
@@ -217,7 +231,9 @@ if [ -x "${MNT}/usr/local/bin/nfqws" ]; then
 else
     NATIVE_ERR="${NATIVE_ERR} bad-nfqws"
 fi
-[ -s "${MNT}/usr/local/share/zapret/fake/tls_clienthello_www_google_com.bin" ] || NATIVE_ERR="${NATIVE_ERR} missing-fake-tls"
+for fk in tls_clienthello_www_google_com.bin tls_clienthello_vk_com.bin quic_initial_www_google_com.bin discord-ip-discovery-with-port.bin; do
+    [ -s "${MNT}/usr/local/share/zapret/fake/${fk}" ] || NATIVE_ERR="${NATIVE_ERR} missing-fake:${fk}"
+done
 if [ -x "${MNT}/usr/bin/awg" ]; then
     AWG_FILE="$(file "${MNT}/usr/bin/awg")"
     if [[ "${AWG_FILE}" == *"ARM aarch64"* ]]; then

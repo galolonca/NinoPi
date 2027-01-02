@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,6 +81,8 @@ type VPNProfile struct {
 	Password   string `json:"password,omitempty"`
 	Username   string `json:"username,omitempty"`
 	Method     string `json:"method,omitempty"`
+	Plugin     string `json:"plugin,omitempty"`
+	PluginOpts string `json:"plugin_opts,omitempty"`
 	Transport  string `json:"transport"`
 	Security   string `json:"security"`
 	SNI        string `json:"sni,omitempty"`
@@ -190,17 +192,53 @@ type ZapretConfig struct {
 }
 
 type VPNClientStore struct {
-	ManualProfiles  []VPNProfile      `json:"manual_profiles"`
-	Subscriptions   []VPNSubscription `json:"subscriptions"`
-	RouteProfiles   []RouteProfile    `json:"route_profiles"`
-	ClientRoutes    []ClientRoute     `json:"client_routes"`
-	AdFilter        VPNAdFilter       `json:"ad_filter"`
-	ActiveRouteID   string            `json:"active_route_id"`
-	ActiveProfileID string            `json:"active_profile_id"`
-	ActiveMode      string            `json:"active_mode"` // "single" | "failover"
-	Settings        VPNClientSettings `json:"settings"`
-	Zapret          ZapretConfig      `json:"zapret"`
+	ManualProfiles    []VPNProfile      `json:"manual_profiles"`
+	Subscriptions     []VPNSubscription `json:"subscriptions"`
+	RouteProfiles     []RouteProfile    `json:"route_profiles"`
+	ClientRoutes      []ClientRoute     `json:"client_routes"`
+	AdFilter          VPNAdFilter       `json:"ad_filter"`
+	ActiveRouteID     string            `json:"active_route_id"`
+	ActiveProfileID   string            `json:"active_profile_id"`
+	ActiveSubID       string            `json:"active_sub_id,omitempty"`
+	ActiveFailoverIDs []string          `json:"active_failover_ids,omitempty"`
+	ActiveMode        string            `json:"active_mode"` // "single" | "failover"
+	WGAutoStart       bool              `json:"wg_auto_start"`
+	AWGAutoStart      bool              `json:"awg_auto_start"`
+	OVPNAutoStart     bool              `json:"ovpn_auto_start"`
+	Settings          VPNClientSettings `json:"settings"`
+	Zapret            ZapretConfig      `json:"zapret"`
 }
+
+var defaultZapretHosts = []string{
+	"youtube.com",
+	"youtu.be",
+	"yt.be",
+	"googlevideo.com",
+	"ytimg.com",
+	"ggpht.com",
+	"yt3.ggpht.com",
+	"youtube-nocookie.com",
+	"youtubekids.com",
+	"youtubei.googleapis.com",
+	"jnn-pa.googleapis.com",
+	"video.google.com",
+	"googleusercontent.com",
+	"discord.com",
+	"discord.gg",
+	"discordapp.com",
+	"discordapp.net",
+	"discord.media",
+	"discordcdn.com",
+	"instagram.com",
+	"cdninstagram.com",
+	"facebook.com",
+	"fbcdn.net",
+	"x.com",
+	"twitter.com",
+	"twimg.com",
+}
+
+var reZapretDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
 func defaultVPNAdFilter() VPNAdFilter {
 	return VPNAdFilter{
@@ -257,8 +295,8 @@ func defaultVPNClientStore() VPNClientStore {
 		Zapret: ZapretConfig{
 			AutoStart:        false,
 			ApplyFW:          true,
-			DisableIPv6:      true,
-			FilterICMP:       true,
+			DisableIPv6:      false,
+			FilterICMP:       false,
 			FlowOffload:      "donttouch",
 			ModeFilter:       "hostlist",
 			TCPPorts:         "80,443",
@@ -266,7 +304,7 @@ func defaultVPNClientStore() VPNClientStore {
 			ActiveStrategy:   "general",
 			Favorites:        []string{"general", "youtube-discord"},
 			CustomStrategies: []ZapretStrategy{},
-			HostsUser:        []string{},
+			HostsUser:        append([]string{}, defaultZapretHosts...),
 			HostsExclude:     []string{},
 			IpsetUser:        []string{},
 		},
@@ -493,13 +531,27 @@ func parseVPNURI(rawURI, fallbackName string) (VPNProfile, error) {
 			frag, _ = url.QueryUnescape(rest[idx+1:])
 			rest = rest[:idx]
 		}
+		pluginName, pluginOpts := "", ""
 		method, pass, host := "", "", ""
 		port := 0
 		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
 			userinfo := rest[:at]
 			hostPort := rest[at+1:]
 			if q := strings.IndexByte(hostPort, '?'); q >= 0 {
+				if qv, err := url.ParseQuery(hostPort[q+1:]); err == nil {
+					if pl := strings.TrimSpace(qv.Get("plugin")); pl != "" {
+						parts := strings.SplitN(pl, ";", 2)
+						pluginName = strings.TrimSpace(parts[0])
+						if len(parts) == 2 {
+							pluginOpts = strings.TrimSpace(parts[1])
+						}
+					}
+				}
 				hostPort = hostPort[:q]
+			}
+			hostPort = strings.TrimSuffix(hostPort, "/")
+			if unesc, err := url.PathUnescape(userinfo); err == nil {
+				userinfo = unesc
 			}
 			if dec, err := decodeBase64Flexible(userinfo); err == nil {
 				userinfo = string(dec)
@@ -516,7 +568,20 @@ func parseVPNURI(rawURI, fallbackName string) (VPNProfile, error) {
 			port, _ = strconv.Atoi(pStr)
 		} else {
 			if q := strings.IndexByte(rest, '?'); q >= 0 {
+				if qv, err := url.ParseQuery(rest[q+1:]); err == nil {
+					if pl := strings.TrimSpace(qv.Get("plugin")); pl != "" {
+						parts := strings.SplitN(pl, ";", 2)
+						pluginName = strings.TrimSpace(parts[0])
+						if len(parts) == 2 {
+							pluginOpts = strings.TrimSpace(parts[1])
+						}
+					}
+				}
 				rest = rest[:q]
+			}
+			rest = strings.TrimSuffix(rest, "/")
+			if unesc, err := url.PathUnescape(rest); err == nil {
+				rest = unesc
 			}
 			dec, err := decodeBase64Flexible(rest)
 			if err != nil {
@@ -532,7 +597,7 @@ func parseVPNURI(rawURI, fallbackName string) (VPNProfile, error) {
 				method = userinfo[:col]
 				pass = userinfo[col+1:]
 			}
-			h, pStr, err := net.SplitHostPort(s[at+1:])
+			h, pStr, err := net.SplitHostPort(strings.TrimSuffix(s[at+1:], "/"))
 			if err != nil {
 				return VPNProfile{}, errors.New("invalid ss host:port")
 			}
@@ -550,18 +615,20 @@ func parseVPNURI(rawURI, fallbackName string) (VPNProfile, error) {
 			name = host
 		}
 		return VPNProfile{
-			ID:        newProfileID(),
-			Name:      name,
-			URI:       rawURI,
-			Protocol:  "shadowsocks",
-			Host:      host,
-			Port:      port,
-			Method:    method,
-			Password:  pass,
-			Transport: "tcp",
-			Security:  "none",
-			Engine:    "sing-box",
-			Enabled:   true,
+			ID:         newProfileID(),
+			Name:       name,
+			URI:        rawURI,
+			Protocol:   "shadowsocks",
+			Host:       host,
+			Port:       port,
+			Method:     method,
+			Password:   pass,
+			Plugin:     pluginName,
+			PluginOpts: pluginOpts,
+			Transport:  "tcp",
+			Security:   "none",
+			Engine:     "sing-box",
+			Enabled:    true,
 		}, nil
 	}
 
@@ -965,29 +1032,6 @@ func readWanDHCPDNS() string {
 	return ""
 }
 
-func resolveHostIPv4s(host string) []string {
-	host = strings.TrimSpace(host)
-	if host == "" || isValidIPv4(host) || net.ParseIP(host) != nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, ip := range ips {
-		s := ip.String()
-		if isValidIPv4(s) && !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 func buildWireGuardEndpoint(tag string, p VPNProfile) (map[string]any, error) {
 	if p.Host == "" || p.Port <= 0 {
 		return nil, errors.New("wireguard profile missing host/port")
@@ -1063,6 +1107,12 @@ func buildSingleOutbound(tag string, p VPNProfile) (map[string]any, error) {
 		out["type"] = "shadowsocks"
 		out["method"] = p.Method
 		out["password"] = p.Password
+		if p.Plugin != "" {
+			out["plugin"] = p.Plugin
+			if p.PluginOpts != "" {
+				out["plugin_opts"] = p.PluginOpts
+			}
+		}
 	case "hysteria2":
 		out["type"] = "hysteria2"
 		out["password"] = p.Password
@@ -1197,7 +1247,7 @@ func buildSingleOutbound(tag string, p VPNProfile) (map[string]any, error) {
 	return out, nil
 }
 
-func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSettings, ad VPNAdFilter, clients []ClientRoute, rulesDir string) ([]byte, error) {
+func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSettings, ad VPNAdFilter, clients []ClientRoute, rulesDir, listenIP string) ([]byte, error) {
 	if len(profiles) == 0 {
 		return nil, errors.New("no VPN profiles selected")
 	}
@@ -1381,22 +1431,27 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 	if httpPort <= 0 {
 		httpPort = 10809
 	}
+	bindIP := strings.TrimSpace(listenIP)
+	if !isValidIPv4(bindIP) {
+		bindIP = "127.0.0.1"
+	}
 	inbounds := []map[string]any{
 		{
 			"type":        "socks",
 			"tag":         "socks-in",
-			"listen":      "0.0.0.0",
+			"listen":      bindIP,
 			"listen_port": socksPort,
 		},
 		{
 			"type":        "http",
 			"tag":         "http-in",
-			"listen":      "0.0.0.0",
+			"listen":      bindIP,
 			"listen_port": httpPort,
 		},
 	}
 
-	// Exclude RFC1918, loopback, link-local, multicast, AND VPN server IPs to prevent routing loops/freezes!
+	// Exclude RFC1918, loopback, link-local, and multicast.
+	// Do NOT add VPN server CDN IPs (e.g., Cloudflare anycast) here; auto_detect_interface prevents loops.
 	if st.RouteLAN {
 		stack := st.TUNStack
 		if stack != "gvisor" && stack != "system" && stack != "mixed" {
@@ -1406,32 +1461,13 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 		if mtu < 1200 || mtu > 9000 {
 			mtu = 1400
 		}
-		exclSet := map[string]bool{}
-		excl := []string{}
-		addExcl := func(cidr string) {
-			if cidr != "" && !exclSet[cidr] {
-				exclSet[cidr] = true
-				excl = append(excl, cidr)
-			}
-		}
-		for _, c := range []string{
+		excl := []string{
 			"127.0.0.0/8",
 			"10.0.0.0/8",
 			"172.16.0.0/12",
 			"192.168.0.0/16",
 			"169.254.0.0/16",
 			"224.0.0.0/4",
-		} {
-			addExcl(c)
-		}
-		for _, p := range profiles {
-			if isValidIPv4(p.Host) {
-				addExcl(p.Host + "/32")
-			} else {
-				for _, resolved := range resolveHostIPv4s(p.Host) {
-					addExcl(resolved + "/32")
-				}
-			}
 		}
 		inbounds = append(inbounds, map[string]any{
 			"type":                  "tun",
@@ -1575,8 +1611,13 @@ func buildSingBoxConfig(profiles []VPNProfile, rp RouteProfile, st VPNClientSett
 		dnsStrategy = "prefer_ipv4"
 	}
 
+	autoDetectIface := st.AutoDetectIface
+	if st.RouteLAN {
+		// Mandatory when TUN auto_route is enabled to prevent routing loops/freezes
+		autoDetectIface = true
+	}
 	routeObj := map[string]any{
-		"auto_detect_interface":   st.AutoDetectIface,
+		"auto_detect_interface":   autoDetectIface,
 		"default_domain_resolver": "dns-direct",
 		"rules":                   rules,
 		"final":                   routeFinal,
@@ -1630,13 +1671,7 @@ func activeRouteProfile(st VPNClientStore) RouteProfile {
 	return st.RouteProfiles[0]
 }
 
-// connectVPNProfiles generates sing-box config, writes it, and runs r28s-vpnctl WITHOUT holding s.mu!
-func (s *Server) connectVPNProfiles(st VPNClientStore, profiles []VPNProfile, activeID, activeMode string) error {
-	rp := activeRouteProfile(st)
-	cfgBytes, err := buildSingBoxConfig(profiles, rp, st.Settings, st.AdFilter, st.ClientRoutes, vpnRulesDefaultDir)
-	if err != nil {
-		return err
-	}
+func writeSingBoxConfigAtomic(cfgBytes []byte) error {
 	if err := os.MkdirAll("/etc/sing-box", 0700); err != nil {
 		return err
 	}
@@ -1660,6 +1695,134 @@ func (s *Server) connectVPNProfiles(st VPNClientStore, profiles []VPNProfile, ac
 		_ = os.Remove(tmpSBPath)
 		return err
 	}
+	return nil
+}
+
+func resolveActiveProfiles(st VPNClientStore) []VPNProfile {
+	var targets []VPNProfile
+	if st.ActiveMode == "failover" {
+		idSet := map[string]bool{}
+		for _, id := range st.ActiveFailoverIDs {
+			idSet[id] = true
+		}
+		if st.ActiveSubID != "" {
+			for _, sub := range st.Subscriptions {
+				if sub.ID == st.ActiveSubID {
+					if len(idSet) > 0 {
+						for _, n := range sub.Nodes {
+							if idSet[n.ID] {
+								targets = append(targets, n)
+							}
+						}
+					}
+					if len(targets) == 0 {
+						targets = append(targets, sub.Nodes...)
+					}
+					break
+				}
+			}
+		} else {
+			if len(idSet) > 0 {
+				for _, p := range st.ManualProfiles {
+					if idSet[p.ID] {
+						targets = append(targets, p)
+					}
+				}
+			}
+			if len(targets) == 0 {
+				targets = append(targets, st.ManualProfiles...)
+			}
+		}
+		if len(targets) > 12 {
+			sort.SliceStable(targets, func(i, j int) bool {
+				pi, pj := 99999, 99999
+				if targets[i].PingOK {
+					pi = targets[i].PingMS
+				}
+				if targets[j].PingOK {
+					pj = targets[j].PingMS
+				}
+				return pi < pj
+			})
+			targets = targets[:12]
+		}
+		return targets
+	}
+	if st.ActiveProfileID != "" {
+		for _, p := range st.ManualProfiles {
+			if p.ID == st.ActiveProfileID {
+				return []VPNProfile{p}
+			}
+		}
+		for _, sub := range st.Subscriptions {
+			for _, n := range sub.Nodes {
+				if n.ID == st.ActiveProfileID {
+					return []VPNProfile{n}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func rebuildSingBoxConfigFromDisk(cfgPath string) error {
+	storePath := filepath.Join(filepath.Dir(cfgPath), "vpn-client.json")
+	rawStore, err := os.ReadFile(storePath)
+	if err != nil {
+		return err
+	}
+	st := defaultVPNClientStore()
+	if err := json.Unmarshal(rawStore, &st); err != nil {
+		return err
+	}
+	lanIP := "192.168.10.1"
+	if rawCfg, err := os.ReadFile(cfgPath); err == nil {
+		var cm map[string]any
+		if json.Unmarshal(rawCfg, &cm) == nil {
+			if v, ok := cm["lan_ip"].(string); ok && isValidIPv4(v) {
+				lanIP = strings.TrimSpace(v)
+			}
+		}
+	}
+	targets := resolveActiveProfiles(st)
+	if len(targets) == 0 {
+		for _, p := range st.ManualProfiles {
+			if p.AutoStart {
+				targets = []VPNProfile{p}
+				break
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	cfgBytes, err := buildSingBoxConfig(targets, activeRouteProfile(st), st.Settings, st.AdFilter, st.ClientRoutes, vpnRulesDefaultDir, lanIP)
+	if err != nil {
+		return err
+	}
+	return writeSingBoxConfigAtomic(cfgBytes)
+}
+
+func (s *Server) getLANListenIP() string {
+	cm := s.readConfigMap()
+	if v, ok := cm["lan_ip"].(string); ok && isValidIPv4(v) {
+		return strings.TrimSpace(v)
+	}
+	return "192.168.10.1"
+}
+
+// connectVPNProfiles generates sing-box config, writes it, and runs r28s-vpnctl WITHOUT holding s.mu!
+func (s *Server) connectVPNProfiles(st VPNClientStore, profiles []VPNProfile, activeID, activeMode, activeSubID string, failoverIDs []string) error {
+	s.vpnOpMu.Lock()
+	defer s.vpnOpMu.Unlock()
+	rp := activeRouteProfile(st)
+	cfgBytes, err := buildSingBoxConfig(profiles, rp, st.Settings, st.AdFilter, st.ClientRoutes, vpnRulesDefaultDir, s.getLANListenIP())
+	if err != nil {
+		return err
+	}
+	if err := writeSingBoxConfigAtomic(cfgBytes); err != nil {
+		return err
+	}
 	if out, err := runCmd(30*time.Second, "/usr/local/sbin/r28s-vpnctl", "singbox-start"); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
@@ -1671,6 +1834,12 @@ func (s *Server) connectVPNProfiles(st VPNClientStore, profiles []VPNProfile, ac
 	cur := s.loadVPNStoreLocked()
 	cur.ActiveProfileID = activeID
 	cur.ActiveMode = activeMode
+	cur.ActiveSubID = activeSubID
+	if len(failoverIDs) > 0 {
+		cur.ActiveFailoverIDs = append([]string{}, failoverIDs...)
+	} else {
+		cur.ActiveFailoverIDs = nil
+	}
 	err = s.saveVPNStoreLocked(cur)
 	s.mu.Unlock()
 	return err
@@ -1686,49 +1855,16 @@ func (s *Server) hotReloadSingBoxIfRunning() {
 	if st.ActiveProfileID == "" {
 		return
 	}
-	var targets []VPNProfile
-	if st.ActiveMode == "failover" {
-		for _, p := range st.ManualProfiles {
-			targets = append(targets, p)
-		}
-		if len(targets) == 0 && len(st.Subscriptions) > 0 {
-			for _, sub := range st.Subscriptions {
-				targets = append(targets, sub.Nodes...)
-			}
-			sort.SliceStable(targets, func(i, j int) bool {
-				pi, pj := 99999, 99999
-				if targets[i].PingOK {
-					pi = targets[i].PingMS
-				}
-				if targets[j].PingOK {
-					pj = targets[j].PingMS
-				}
-				return pi < pj
-			})
-		}
-		if len(targets) > 12 {
-			targets = targets[:12]
-		}
-	} else {
-		for _, p := range st.ManualProfiles {
-			if p.ID == st.ActiveProfileID {
-				targets = []VPNProfile{p}
-				break
-			}
-		}
-		if len(targets) == 0 {
-			for _, sub := range st.Subscriptions {
-				for _, n := range sub.Nodes {
-					if n.ID == st.ActiveProfileID {
-						targets = []VPNProfile{n}
-						break
-					}
-				}
-			}
-		}
-	}
+	targets := resolveActiveProfiles(st)
 	if len(targets) > 0 {
-		_ = s.connectVPNProfiles(st, targets, st.ActiveProfileID, st.ActiveMode)
+		var fIDs []string
+		if st.ActiveMode == "failover" {
+			fIDs = make([]string, 0, len(targets))
+			for _, t := range targets {
+				fIDs = append(fIDs, t.ID)
+			}
+		}
+		_ = s.connectVPNProfiles(st, targets, st.ActiveProfileID, st.ActiveMode, st.ActiveSubID, fIDs)
 	}
 }
 
@@ -2029,7 +2165,7 @@ func (s *Server) handleVPNClientManual(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "profile not found"})
 			return
 		}
-		if err := s.connectVPNProfiles(st, []VPNProfile{*chosen}, chosen.ID, "single"); err != nil {
+		if err := s.connectVPNProfiles(st, []VPNProfile{*chosen}, chosen.ID, "single", "", nil); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -2057,16 +2193,24 @@ func (s *Server) handleVPNClientManual(w http.ResponseWriter, r *http.Request) {
 		if len(cands) > 12 {
 			cands = cands[:12]
 		}
-		if err := s.connectVPNProfiles(st, cands, "failover", "failover"); err != nil {
+		fIDs := make([]string, 0, len(cands))
+		for _, c := range cands {
+			fIDs = append(fIDs, c.ID)
+		}
+		if err := s.connectVPNProfiles(st, cands, "failover", "failover", "", fIDs); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "nodes": len(cands)})
 	case "disconnect":
+		s.vpnOpMu.Lock()
 		_, _ = runCmd(15*time.Second, "/usr/local/sbin/r28s-vpnctl", "singbox-stop")
+		s.vpnOpMu.Unlock()
 		s.mu.Lock()
 		st := s.loadVPNStoreLocked()
 		st.ActiveProfileID = ""
+		st.ActiveSubID = ""
+		st.ActiveFailoverIDs = nil
 		st.ActiveMode = "single"
 		_ = s.saveVPNStoreLocked(st)
 		s.mu.Unlock()
@@ -2148,6 +2292,28 @@ func (s *Server) handleVPNClientSub(w http.ResponseWriter, r *http.Request) {
 					st.Subscriptions[i].Status = "error: " + err.Error()
 				} else {
 					st.Subscriptions[i].Status = "active"
+					oldByURI := map[string]VPNProfile{}
+					oldByKey := map[string]VPNProfile{}
+					for _, old := range st.Subscriptions[i].Nodes {
+						if old.URI != "" {
+							oldByURI[old.URI] = old
+						}
+						key := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s", old.Protocol, old.Host, old.Port, old.UUID, old.Password, old.SNI, old.Path)
+						oldByKey[key] = old
+					}
+					for j := range nodes {
+						prev, ok := oldByURI[nodes[j].URI]
+						if !ok {
+							key := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s", nodes[j].Protocol, nodes[j].Host, nodes[j].Port, nodes[j].UUID, nodes[j].Password, nodes[j].SNI, nodes[j].Path)
+							prev, ok = oldByKey[key]
+						}
+						if ok {
+							nodes[j].ID = prev.ID
+							nodes[j].PingMS = prev.PingMS
+							nodes[j].PingOK = prev.PingOK
+							nodes[j].AutoStart = prev.AutoStart
+						}
+					}
 					st.Subscriptions[i].Nodes = nodes
 				}
 				break
@@ -2265,7 +2431,7 @@ func (s *Server) handleVPNClientSub(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "node not found"})
 			return
 		}
-		if err := s.connectVPNProfiles(st, []VPNProfile{*chosen}, chosen.ID, "single"); err != nil {
+		if err := s.connectVPNProfiles(st, []VPNProfile{*chosen}, chosen.ID, "single", req.SubID, nil); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -2299,16 +2465,24 @@ func (s *Server) handleVPNClientSub(w http.ResponseWriter, r *http.Request) {
 		if len(cands) > 12 {
 			cands = cands[:12]
 		}
-		if err := s.connectVPNProfiles(st, cands, "failover", "failover"); err != nil {
+		fIDs := make([]string, 0, len(cands))
+		for _, c := range cands {
+			fIDs = append(fIDs, c.ID)
+		}
+		if err := s.connectVPNProfiles(st, cands, "failover", "failover", req.SubID, fIDs); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "nodes": len(cands)})
 	case "disconnect":
+		s.vpnOpMu.Lock()
 		_, _ = runCmd(15*time.Second, "/usr/local/sbin/r28s-vpnctl", "singbox-stop")
+		s.vpnOpMu.Unlock()
 		s.mu.Lock()
 		st := s.loadVPNStoreLocked()
 		st.ActiveProfileID = ""
+		st.ActiveSubID = ""
+		st.ActiveFailoverIDs = nil
 		st.ActiveMode = "single"
 		_ = s.saveVPNStoreLocked(st)
 		s.mu.Unlock()
@@ -2530,29 +2704,64 @@ func (s *Server) handleVPNClientAdFilter(w http.ResponseWriter, r *http.Request)
 	}
 }
 
+func normalizeZapretHost(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	if col := strings.IndexByte(s, ':'); col >= 0 {
+		s = s[:col]
+	}
+	s = strings.TrimPrefix(s, "*.")
+	s = strings.Trim(s, ".")
+	if !reZapretDomain.MatchString(s) {
+		return "", errors.New("некорректный домен: " + raw)
+	}
+	return s, nil
+}
+
 func validateZapretArgs(args string) error {
 	trimmed := strings.TrimSpace(args)
 	if trimmed == "" {
 		return errors.New("аргументы стратегии пусты")
 	}
-	if strings.ContainsAny(trimmed, ";|&`$><\r\n") {
+	expanded := strings.ReplaceAll(trimmed, "${FAKE_DIR}", "/usr/local/share/zapret/fake")
+	expanded = strings.ReplaceAll(expanded, "${SEQOVL_SZ}", "517")
+	if strings.ContainsAny(expanded, ";|&$`><(){}\r\n") {
 		return errors.New("аргументы стратегии содержат недопустимые символы оболочки")
 	}
-	for _, tok := range strings.Fields(trimmed) {
-		if strings.HasPrefix(tok, "--dpi-desync-fake-") {
-			parts := strings.SplitN(tok, "=", 2)
-			if len(parts) == 2 {
-				val := parts[1]
-				if strings.HasPrefix(val, "/") && (!strings.HasPrefix(val, "/usr/local/share/zapret/fake/") || strings.Contains(val, "..")) {
-					return errors.New("fake-файл должен находиться внутри /usr/local/share/zapret/fake/")
-				}
-				if strings.Contains(val, "..") {
-					return errors.New("недопустимый путь в аргументах стратегии")
+	bannedFlags := map[string]bool{
+		"--hostlist":          true,
+		"--hostlist-exclude":  true,
+		"--hostlist-auto":     true,
+		"--ipset":             true,
+		"--ipset-exclude":     true,
+		"--user":              true,
+		"--uid":               true,
+		"--daemon":            true,
+		"--pidfile":           true,
+		"--qnum":              true,
+		"--debug":             true,
+		"--dpi-desync-fwmark": true,
+		"--lua-init":          true,
+		"--blob":              true,
+		"--writeable":         true,
+		"--comment":           true,
+	}
+	for _, tok := range strings.Fields(expanded) {
+		flagName := strings.SplitN(tok, "=", 2)[0]
+		if bannedFlags[flagName] {
+			return errors.New("флаг " + flagName + " управляется системой и запрещён в пользовательской стратегии")
+		}
+		if eq := strings.IndexByte(tok, '='); eq >= 0 {
+			val := strings.TrimPrefix(tok[eq+1:], "@")
+			if strings.HasPrefix(val, "/") || strings.HasPrefix(val, ".") || strings.Contains(val, "/") {
+				if !strings.HasPrefix(val, "/usr/local/share/zapret/fake/") || strings.Contains(val, "..") {
+					return errors.New("путь в аргументах стратегии должен находиться внутри /usr/local/share/zapret/fake/: " + tok)
 				}
 			}
-		}
-		if strings.HasPrefix(tok, "--hostlist") || strings.HasPrefix(tok, "--ipset") || strings.HasPrefix(tok, "--user=") || strings.HasPrefix(tok, "--daemon") || strings.HasPrefix(tok, "--pidfile") {
-			return errors.New("флаг " + tok + " управляется системой и запрещён в пользовательской стратегии")
 		}
 	}
 	return nil
@@ -2573,7 +2782,7 @@ func (s *Server) handleVPNClientZapret(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Action == "start" || req.Action == "stop" || req.Action == "restart" {
-		out, err := runCmdStdout(20*time.Second, "/usr/local/sbin/r28s-zapretctl", req.Action)
+		out, err := runCmdStdout(30*time.Second, "/usr/local/sbin/r28s-zapretctl", req.Action)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": strings.TrimSpace(string(out))})
 			return
@@ -2607,13 +2816,16 @@ func (s *Server) handleVPNClientZapret(w http.ResponseWriter, r *http.Request) {
 	case "save-settings":
 		st.Zapret.ModeFilter = req.Config.ModeFilter
 	case "add-host":
-		e := strings.TrimSpace(req.Entry)
-		if e != "" {
-			if req.List == "exclude" {
-				st.Zapret.HostsExclude = append(removeStr(st.Zapret.HostsExclude, e), e)
-			} else {
-				st.Zapret.HostsUser = append(removeStr(st.Zapret.HostsUser, e), e)
-			}
+		e, herr := normalizeZapretHost(req.Entry)
+		if herr != nil {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": herr.Error()})
+			return
+		}
+		if req.List == "exclude" {
+			st.Zapret.HostsExclude = append(removeStr(st.Zapret.HostsExclude, e), e)
+		} else {
+			st.Zapret.HostsUser = append(removeStr(st.Zapret.HostsUser, e), e)
 		}
 	case "del-host":
 		if req.List == "exclude" {
@@ -2678,7 +2890,7 @@ func (s *Server) handleVPNClientZapret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Reload running nfqws if active
-	_, _ = runCmd(10*time.Second, "/usr/local/sbin/r28s-zapretctl", "apply")
+	_, _ = runCmd(25*time.Second, "/usr/local/sbin/r28s-zapretctl", "apply")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "zapret": zCopy})
 }
 

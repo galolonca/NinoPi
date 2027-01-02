@@ -1,4 +1,4 @@
-# NanoCore OS v3.0.0 — кастомная роутерная ОС для NanoPi R28S
+# NanoCore OS v3.1.0 — кастомная роутерная ОС для NanoPi R28S
 
 Облегчённая автономная роутерная операционная система **NanoCore OS** для **FriendlyElec NanoPi R28S** (Rockchip RK3528A, 1 ГБ ОЗУ, 2× GbE, SDIO Wi-Fi 6 AIC8800D80, USB 2.0, UART0).
 
@@ -60,12 +60,14 @@
 
 ## Прошивка на microSD
 
-1. Скачайте **`nanocore-os-3.0.0-nanopi-r28s-aarch64.img.xz`** и файл контрольных сумм `.sha256` из артефактов GitHub Actions или раздела **Releases**.
+1. Скачайте **`nanocore-os-3.1.0-nanopi-r28s-aarch64.img.xz`** и файл контрольных сумм `.sha256` из артефактов GitHub Actions или раздела **Releases**.
 2. Запишите образ на microSD через **Raspberry Pi Imager**, **balenaEtcher**, **Rufus (режим DD)** или командой:
    ```bash
-   xz -dc nanocore-os-3.0.0-nanopi-r28s-aarch64.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+   xz -dc nanocore-os-3.1.0-nanopi-r28s-aarch64.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
    ```
 3. Подключите **LAN (`eth1`)** и **WAN (`eth0`)** и подайте питание. При первом запуске `r28s-firstboot` расширит корневой раздел и применит часовой пояс.
+
+> **Важно про eMMC и microSD:** на NanoPi R28S загрузчик BootROM запускает **eMMC раньше SD-карты**. Если на встроенной eMMC остался заводской загрузчик FriendlyWrt, очистите eMMC (или используйте загрузку через MaskROM), чтобы плата запускала NanoCore OS с microSD.
 
 ---
 

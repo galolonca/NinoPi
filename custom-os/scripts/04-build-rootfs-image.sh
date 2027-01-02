@@ -202,7 +202,7 @@ chroot "${MNT}" /sbin/apk add --no-cache \
     dnsmasq hostapd iw wireless-regdb \
     wireguard-tools openvpn sing-box \
     docker docker-cli docker-openrc containerd containerd-openrc runc android-tools zstd \
-    util-linux e2fsprogs dosfstools exfatprogs parted sfdisk lsblk \
+    util-linux e2fsprogs e2fsprogs-extra findmnt partx dosfstools exfatprogs parted sfdisk lsblk \
     usbutils usb-modeswitch \
     htop tcpdump mtr iperf3 bind-tools \
     curl wget jq tmux nano \
@@ -364,6 +364,8 @@ mkdir -p "${INITRD_DIR}/bin" "${INITRD_DIR}/sbin" "${INITRD_DIR}/dev" "${INITRD_
 cp -f "${MNT}/bin/busybox.static" "${INITRD_DIR}/bin/busybox"
 chmod 0755 "${INITRD_DIR}/bin/busybox"
 ln -sf busybox "${INITRD_DIR}/bin/sh"
+mknod -m 600 "${INITRD_DIR}/dev/console" c 5 1
+mknod -m 666 "${INITRD_DIR}/dev/null" c 1 3
 
 cat > "${INITRD_DIR}/init" <<'INITEOF'
 #!/bin/sh
@@ -378,19 +380,33 @@ log() {
     echo "[NANOCORE-INITRD] $*" > /dev/console 2>/dev/null || echo "[NANOCORE-INITRD] $*"
 }
 
-log "Starting rootfs lookup (LABEL=R28SROOT -> PARTUUID=28520000-02 -> mmcblk1p2/mmcblk0p2)..."
+HINT_DEV=""
+for tok in $(/bin/busybox cat /proc/cmdline 2>/dev/null || true); do
+    case "$tok" in
+        nanocore_mmc=[0-9]*)
+            HINT_NUM="${tok#nanocore_mmc=}"
+            case "$HINT_NUM" in
+                *[!0-9]*|'') ;;
+                *) HINT_DEV="/dev/mmcblk${HINT_NUM}p2" ;;
+            esac
+            ;;
+    esac
+done
+
+log "Starting rootfs lookup (hint=${HINT_DEV:-none} -> LABEL=R28SROOT -> PARTUUID=28520000-02 -> mmcblk1p2/mmcblk0p2)..."
 
 ROOT_DEV=""
 i=0
 while [ "$i" -lt 30 ]; do
     for cand in \
+        "${HINT_DEV}" \
         "$(/bin/busybox findfs LABEL=R28SROOT 2>/dev/null || true)" \
         "$(/bin/busybox findfs PARTUUID=28520000-02 2>/dev/null || true)" \
         "/dev/mmcblk1p2" \
         "/dev/mmcblk0p2"; do
         [ -n "$cand" ] && [ -b "$cand" ] || continue
         if /bin/busybox mount -t ext4 -o ro "$cand" /newroot 2>/dev/null; then
-            if [ -x /newroot/sbin/init ]; then
+            if [ -x /newroot/sbin/init ] && [ -f /newroot/etc/os-release-r28s ]; then
                 ROOT_DEV="$cand"
                 break 2
             fi
@@ -414,7 +430,8 @@ if [ ! -e /newroot/etc/runlevels/boot/root ]; then
 fi
 
 log "Mounted $ROOT_DEV -> /newroot, switching root..."
-/bin/busybox umount /proc /sys /dev 2>/dev/null || true
+/bin/busybox mount --move /dev /newroot/dev 2>/dev/null || /bin/busybox umount /dev 2>/dev/null || true
+/bin/busybox umount /proc /sys 2>/dev/null || true
 exec /bin/busybox switch_root /newroot /sbin/init
 INITEOF
 chmod 0755 "${INITRD_DIR}/init"

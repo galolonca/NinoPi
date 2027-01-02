@@ -1,4 +1,4 @@
-# NanoCore OS v3.0.0 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
+# NanoCore OS v3.1.0 — кастомная роутерная ОС для NanoPi R28S (1 ГБ ОЗУ)
 
 Лёгкая собственная Linux-система **NanoCore OS** на базе **Alpine Linux v3.23 (`aarch64`)**, оптимизированного ядра **Linux `6.18.67-r28s`**, **U-Boot `2026.10`**, единой веб-панели / рабочего стола на **Go 1.25 (`r28s-webui`)**, нативного **Zapret (`nfqws v72.13`)** и офлайн-песочницы **Android APK (`Redroid 11` + `microG`)**.
 
@@ -26,8 +26,8 @@ bash custom-os/build-os.sh --skip-android # без встроенного Androi
 ```
 
 ## Первый вход после прошивки
-1. Запишите `nanocore-os-3.0.0-nanopi-r28s-aarch64.img.xz` на microSD через **Raspberry Pi Imager** / **balenaEtcher** / **Rufus (DD)**.
-2. Подключите LAN (`eth1`) и WAN (`eth0`). При первом запуске `r28s-firstboot` расширит раздел rootfs и применит часовой пояс.
+1. Запишите `nanocore-os-3.1.0-nanopi-r28s-aarch64.img.xz` на microSD через **Raspberry Pi Imager** / **balenaEtcher** / **Rufus (DD)**.
+2. Подключите LAN (`eth1`) и WAN (`eth0`). При первом запуске `r28s-firstboot` расширит раздел rootfs и применит часовой пояс. *(Если на eMMC остался заводской загрузчик FriendlyWrt, BootROM запустит его раньше SD — очистите eMMC или грузитесь через MaskROM.)*
 3. Откройте в браузере: `http://192.168.10.1` — логин **`admin`**, пароль **`nanocore-admin`** *(сразу смените!)*.
 4. Wi-Fi из коробки: SSID **`NanoCore-Router`**, пароль **`nanocore123456`**.
 5. SSH (LAN): `ssh root@192.168.10.1` (без пароля; можно задать `passwd`), UART0: `1500000 8N1` (автологин `root`). Сброс: `nanocore-factory-reset`.

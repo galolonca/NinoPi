@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --skip-uboot)   SKIP_UBOOT=1; shift ;;
         --skip-kernel)  SKIP_KERNEL=1; shift ;;
-        --skip-android) SKIP_ANDROID=1; shift ;;
+        --skip-android) SKIP_ANDROID=1; export BUNDLE_ANDROID=0; shift ;;
         --skip-webui)   SKIP_WEBUI=1; shift ;;
         --skip-image)   SKIP_IMAGE=1; shift ;;
         --skip-verify)  SKIP_VERIFY=1; shift ;;

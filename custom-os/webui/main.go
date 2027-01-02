@@ -26,7 +26,7 @@ import (
 //go:embed ui/*
 var embeddedUI embed.FS
 
-var appVersion = "3.0.0"
+var appVersion = "3.1.0"
 
 const (
 	sessionCookieName = "r28s_session"
@@ -47,6 +47,7 @@ type Server struct {
 	authPath string
 	mu       sync.Mutex
 	cfgMu    sync.Mutex
+	vpnOpMu  sync.Mutex
 	auth     AuthStore
 	lg       *loginGuard
 	termMgr  *termManager
@@ -354,7 +355,15 @@ func main() {
 	listenAddr := flag.String("listen", ":80", "HTTP listen address")
 	cfgPath := flag.String("config", "/etc/r28s/config.json", "Router config JSON path")
 	authPath := flag.String("auth", "/etc/r28s/auth.json", "Auth store JSON path")
+	rebuildVPN := flag.Bool("rebuild-vpn", false, "Rebuild /etc/sing-box/config.json from active/auto-start VPN profile and exit")
 	flag.Parse()
+
+	if *rebuildVPN {
+		if err := rebuildSingBoxConfigFromDisk(*cfgPath); err != nil {
+			log.Fatalf("rebuild-vpn failed: %v", err)
+		}
+		return
+	}
 
 	srv, err := newServer(*cfgPath, *authPath)
 	if err != nil {
